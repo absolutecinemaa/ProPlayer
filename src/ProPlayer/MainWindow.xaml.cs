@@ -2901,7 +2901,7 @@ public sealed partial class MainWindow : Window
                 if (SiblingMediaExtensions.Contains(System.IO.Path.GetExtension(f)))
                     list.Add(f);
             }
-            list.Sort((a, b) => StrCmpLogicalW(System.IO.Path.GetFileName(a), System.IO.Path.GetFileName(b)));
+            ExplorerOrderHelper.SortLikeExplorer(dir, list);
         }
         catch { }
         return list;

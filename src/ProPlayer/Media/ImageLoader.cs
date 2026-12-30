@@ -33,10 +33,10 @@ public static class ImageLoader
         ".erf", ".mrw", ".dcr", ".kdc", ".x3f",
     };
 
-    /// <summary>Cinema / post-production still formats decoded directly via FFmpeg (DaVinci Resolve stills, VFX stills).</summary>
+    /// <summary>Cinema / post-production still &amp; vector formats decoded directly via FFmpeg (DaVinci Resolve stills, VFX stills, SVG).</summary>
     private static readonly string[] FfmpegDirectExtensions =
     {
-        ".dpx", ".exr", ".cin", ".tga", ".jp2", ".j2k", ".hdr", ".sgi",
+        ".svg", ".dpx", ".exr", ".cin", ".tga", ".jp2", ".j2k", ".hdr", ".sgi",
         ".ppm", ".pgm", ".pbm", ".pnm", ".pam",
     };
 
@@ -44,7 +44,7 @@ public static class ImageLoader
     public static readonly string[] ImageExtensions =
     {
         ".jpg", ".jpeg", ".png", ".bmp", ".gif", ".tif", ".tiff", ".webp", ".heic", ".heif", ".ico",
-        ".avif", ".jxl",
+        ".avif", ".jxl", ".svg",
         ".dpx", ".exr", ".cin", ".tga", ".jp2", ".j2k", ".hdr", ".sgi",
         ".ppm", ".pgm", ".pbm", ".pnm", ".pam",
         ".dng", ".cr2", ".cr3", ".nef", ".nrw", ".arw", ".srf", ".sr2",
@@ -493,8 +493,7 @@ public static class ImageLoader
         if (currentExists && !images.Any(p => string.Equals(p, fullPath, StringComparison.OrdinalIgnoreCase)))
             images.Add(fullPath);
 
-        images.Sort(static (a, b) =>
-            StrCmpLogicalW(Path.GetFileName(a), Path.GetFileName(b)));
+        ExplorerOrderHelper.SortLikeExplorer(directory, images);
         return images;
     }
 
@@ -1077,7 +1076,19 @@ public static class ImageLoader
             int outW = info.Width;
             int outH = info.Height;
             long largest = Math.Max(outW, outH);
-            if (largest > maxDimension)
+            bool isSvg = string.Equals(Path.GetExtension(fullPath), ".svg", StringComparison.OrdinalIgnoreCase);
+            if (isSvg)
+            {
+                // Vector SVGs can have tiny intrinsic viewBoxes (e.g. 24x24): rasterize razor-sharp up to 2048px.
+                int targetLargest = Math.Min(2048, maxDimension);
+                if (largest > 0 && largest != targetLargest)
+                {
+                    double scale = (double)targetLargest / largest;
+                    outW = Math.Max(1, (int)Math.Round(outW * scale));
+                    outH = Math.Max(1, (int)Math.Round(outH * scale));
+                }
+            }
+            else if (largest > maxDimension)
             {
                 double scale = (double)maxDimension / largest;
                 outW = Math.Max(1, (int)Math.Round(outW * scale));

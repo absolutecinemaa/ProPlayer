@@ -294,6 +294,11 @@ static int32_t open_decoder(FFP* f, int stream_index, AVCodecContext** out_dec, 
         }
     }
 
+    if (st->codecpar->codec_id == AV_CODEC_ID_SVG && ctx->priv_data) {
+        av_opt_set_int(ctx->priv_data, "width", 2048, 0);
+        av_opt_set_int(ctx->priv_data, "keep_ar", 1, 0);
+    }
+
     ret = avcodec_open2(ctx, dec, NULL);
     if (ret < 0 && hw_on) {
         /* hardware path failed: retry pure software */
@@ -305,7 +310,12 @@ static int32_t open_decoder(FFP* f, int stream_index, AVCodecContext** out_dec, 
         ctx->pkt_timebase = st->time_base;
         ctx->thread_count = 0;
         ctx->thread_type = FF_THREAD_FRAME | FF_THREAD_SLICE;
-        ret = avcodec_open2(ctx, dec, NULL);
+        if (st->codecpar->codec_id == AV_CODEC_ID_SVG && ctx->priv_data) {
+        av_opt_set_int(ctx->priv_data, "width", 2048, 0);
+        av_opt_set_int(ctx->priv_data, "keep_ar", 1, 0);
+    }
+
+    ret = avcodec_open2(ctx, dec, NULL);
     }
     if (ret < 0) {
         avcodec_free_context(&ctx);
@@ -1375,6 +1385,11 @@ static int parse_subtitles(FFP* f, int stream_index, SubList* out)
         return ret;
     }
     ctx->pkt_timebase = st->time_base;
+    if (st->codecpar->codec_id == AV_CODEC_ID_SVG && ctx->priv_data) {
+        av_opt_set_int(ctx->priv_data, "width", 2048, 0);
+        av_opt_set_int(ctx->priv_data, "keep_ar", 1, 0);
+    }
+
     ret = avcodec_open2(ctx, dec, NULL);
     if (ret < 0) {
         avcodec_free_context(&ctx);
@@ -1595,9 +1610,24 @@ int32_t ffp_grab_bgra(void* h, int64_t us, int32_t out_w, int32_t out_h, uint8_t
                            dst, dst_stride);
     if (scaled <= 0) return AVERROR_INVALIDDATA;
 
-    /* WinUI bitmaps are premultiplied: force opaque */
+    /* WinUI bitmaps are premultiplied BGRA8: preserve true alpha when present, otherwise force opaque */
     size_t n = (size_t)out_w * (size_t)out_h;
-    for (size_t i = 0; i < n; i++) out[i * 4 + 3] = 255;
+    if (fr.has_alpha) {
+        for (size_t i = 0; i < n; i++) {
+            uint8_t a = out[i * 4 + 3];
+            if (a == 0) {
+                out[i * 4 + 0] = 0;
+                out[i * 4 + 1] = 0;
+                out[i * 4 + 2] = 0;
+            } else if (a < 255) {
+                out[i * 4 + 0] = (uint8_t)((out[i * 4 + 0] * a + 127) / 255);
+                out[i * 4 + 1] = (uint8_t)((out[i * 4 + 1] * a + 127) / 255);
+                out[i * 4 + 2] = (uint8_t)((out[i * 4 + 2] * a + 127) / 255);
+            }
+        }
+    } else {
+        for (size_t i = 0; i < n; i++) out[i * 4 + 3] = 255;
+    }
     return 1;
 }
 
