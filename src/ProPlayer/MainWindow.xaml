@@ -518,30 +518,67 @@
                                           Foreground="{StaticResource PlayerText}" />
                             </Grid>
 
-                            <Button x:Name="WhisperActionButton"
-                                    Content="Расшифровать"
-                                    HorizontalAlignment="Stretch"
-                                    Height="32"
-                                    MinWidth="0"
-                                    MinHeight="0"
-                                    Padding="10,0"
-                                    CornerRadius="8"
-                                    Background="#F0F3F8"
-                                    Foreground="#0D0F14"
-                                    BorderThickness="0"
-                                    FontSize="12"
-                                    FontWeight="SemiBold"
-                                    UseSystemFocusVisuals="False"
-                                    Click="OnWhisperActionClick">
-                                <Button.Resources>
-                                    <SolidColorBrush x:Key="ButtonBackgroundPointerOver" Color="#FFFFFF" />
-                                    <SolidColorBrush x:Key="ButtonBackgroundPressed" Color="#D4DAE4" />
-                                    <SolidColorBrush x:Key="ButtonForegroundPointerOver" Color="#0D0F14" />
-                                    <SolidColorBrush x:Key="ButtonForegroundPressed" Color="#0D0F14" />
-                                    <SolidColorBrush x:Key="ButtonBorderBrushPointerOver" Color="Transparent" />
-                                    <SolidColorBrush x:Key="ButtonBorderBrushPressed" Color="Transparent" />
-                                </Button.Resources>
-                            </Button>
+                            <Grid ColumnSpacing="6">
+                                <Grid.ColumnDefinitions>
+                                    <ColumnDefinition Width="*" />
+                                    <ColumnDefinition Width="Auto" />
+                                </Grid.ColumnDefinitions>
+                                <Button x:Name="WhisperActionButton"
+                                        Grid.Column="0"
+                                        Content="Расшифровать"
+                                        HorizontalAlignment="Stretch"
+                                        Height="32"
+                                        MinWidth="0"
+                                        MinHeight="0"
+                                        Padding="10,0"
+                                        CornerRadius="8"
+                                        Background="#F0F3F8"
+                                        Foreground="#0D0F14"
+                                        BorderThickness="0"
+                                        FontSize="12"
+                                        FontWeight="SemiBold"
+                                        UseSystemFocusVisuals="False"
+                                        Click="OnWhisperActionClick">
+                                    <Button.Resources>
+                                        <SolidColorBrush x:Key="ButtonBackgroundPointerOver" Color="#FFFFFF" />
+                                        <SolidColorBrush x:Key="ButtonBackgroundPressed" Color="#D4DAE4" />
+                                        <SolidColorBrush x:Key="ButtonForegroundPointerOver" Color="#0D0F14" />
+                                        <SolidColorBrush x:Key="ButtonForegroundPressed" Color="#0D0F14" />
+                                        <SolidColorBrush x:Key="ButtonBorderBrushPointerOver" Color="Transparent" />
+                                        <SolidColorBrush x:Key="ButtonBorderBrushPressed" Color="Transparent" />
+                                    </Button.Resources>
+                                </Button>
+
+                                <Button x:Name="LoadSubtitleFileButton"
+                                        Grid.Column="1"
+                                        Height="32"
+                                        MinWidth="0"
+                                        MinHeight="0"
+                                        Padding="10,0"
+                                        CornerRadius="8"
+                                        Background="#1AFFFFFF"
+                                        Foreground="{StaticResource PlayerText}"
+                                        BorderBrush="#24FFFFFF"
+                                        BorderThickness="1"
+                                        FontSize="12"
+                                        FontWeight="Medium"
+                                        UseSystemFocusVisuals="False"
+                                        ToolTipService.ToolTip="Открыть файл субтитров…"
+                                        Click="OnOpenSubtitleFileClick">
+                                    <Button.Resources>
+                                        <SolidColorBrush x:Key="ButtonBackgroundPointerOver" Color="#28FFFFFF" />
+                                        <SolidColorBrush x:Key="ButtonBackgroundPressed" Color="#34FFFFFF" />
+                                        <SolidColorBrush x:Key="ButtonForegroundPointerOver" Color="#FFFFFF" />
+                                        <SolidColorBrush x:Key="ButtonForegroundPressed" Color="#FFFFFF" />
+                                        <SolidColorBrush x:Key="ButtonBorderBrushPointerOver" Color="#38FFFFFF" />
+                                        <SolidColorBrush x:Key="ButtonBorderBrushPressed" Color="#44FFFFFF" />
+                                    </Button.Resources>
+                                    <StackPanel Orientation="Horizontal" Spacing="5" VerticalAlignment="Center">
+                                        <FontIcon Glyph="&#xE8E5;" FontSize="12" Foreground="{StaticResource PlayerText}" />
+                                        <TextBlock x:Name="LoadSubtitleFileText" Text="Файл…" FontSize="12" Foreground="{StaticResource PlayerText}" />
+                                    </StackPanel>
+                                </Button>
+                            </Grid>
 
                             <StackPanel x:Name="WhisperProgressPanel" Visibility="Collapsed" Spacing="4">
                                 <ProgressBar x:Name="WhisperProgressBar"
@@ -645,7 +682,52 @@
                                     Orientation="Horizontal"
                                     Spacing="6"
                                     HorizontalAlignment="Left"
-                                    VerticalAlignment="Center">
+                                    VerticalAlignment="Center"
+                                    Background="Transparent">
+                            <StackPanel.ContextFlyout>
+                                <Flyout x:Name="VolumeOptionsFlyout" Placement="TopEdgeAlignedLeft" Opening="OnVolumeOptionsFlyoutOpening">
+                                    <Flyout.FlyoutPresenterStyle>
+                                        <Style TargetType="FlyoutPresenter">
+                                            <Setter Property="Background" Value="#EB12141B" />
+                                            <Setter Property="BorderBrush" Value="#24FFFFFF" />
+                                            <Setter Property="BorderThickness" Value="1" />
+                                            <Setter Property="CornerRadius" Value="14" />
+                                            <Setter Property="Padding" Value="12,10,12,10" />
+                                            <Setter Property="MinWidth" Value="0" />
+                                            <Setter Property="MinHeight" Value="0" />
+                                        </Style>
+                                    </Flyout.FlyoutPresenterStyle>
+                                    <StackPanel Width="244" Spacing="8">
+                                        <Grid>
+                                            <TextBlock x:Name="LoudnessFlyoutHeader"
+                                                       Text="Выравнивание громкости"
+                                                       FontSize="12.5"
+                                                       FontWeight="SemiBold"
+                                                       Foreground="{StaticResource PlayerTextSecondary}"
+                                                       VerticalAlignment="Center" />
+                                            <TextBlock x:Name="LoudnessFlyoutValue"
+                                                       Style="{StaticResource MonoTimeTextStyle}"
+                                                       FontSize="12.5"
+                                                       FontWeight="SemiBold"
+                                                       Foreground="{StaticResource PlayerText}"
+                                                       HorizontalAlignment="Right"
+                                                       VerticalAlignment="Center"
+                                                       Text="0%" />
+                                        </Grid>
+                                        <Slider x:Name="LoudnessFlyoutSlider"
+                                                Minimum="0"
+                                                Maximum="100"
+                                                StepFrequency="1"
+                                                Value="0"
+                                                IsThumbToolTipEnabled="False"
+                                                ValueChanged="OnLoudnessFlyoutSliderChanged" />
+                                        <TextBlock x:Name="VolumeBoostFlyoutHint"
+                                                   Text="Громкость: 100% (до 300%)"
+                                                   FontSize="11"
+                                                   Foreground="{StaticResource PlayerTextDim}" />
+                                    </StackPanel>
+                                </Flyout>
+                            </StackPanel.ContextFlyout>
                             <Button x:Name="MuteButton"
                                     Style="{StaticResource GlassIconButtonStyle}"
                                     ToolTipService.ToolTip="Звук (M)"

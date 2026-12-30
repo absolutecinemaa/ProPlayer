@@ -26,6 +26,8 @@ public sealed class AppSettings
     public bool HardwareDecode { get; set; } = true;
     public bool Checkerboard { get; set; } = true;
     public float Volume { get; set; } = 1f;
+    public float LoudnessNormStrength { get; set; } = 0f;
+    public string AudioOutputDeviceId { get; set; } = "";
     public TimeDisplayMode TimeMode { get; set; } = TimeDisplayMode.Duration;
     public bool SaveProjectorsOnExit { get; set; } = false;
     public List<string> SavedProjectorDisplays { get; set; } = new();
@@ -79,7 +81,12 @@ public static class SettingsStore
                 if (float.IsNaN(settings.Volume) || float.IsInfinity(settings.Volume))
                     settings.Volume = 1f;
                 else
-                    settings.Volume = Math.Clamp(settings.Volume, 0f, 1f);
+                    settings.Volume = Math.Clamp(settings.Volume, 0f, 3f);
+                if (float.IsNaN(settings.LoudnessNormStrength) || float.IsInfinity(settings.LoudnessNormStrength))
+                    settings.LoudnessNormStrength = 0f;
+                else
+                    settings.LoudnessNormStrength = Math.Clamp(settings.LoudnessNormStrength, 0f, 1f);
+                settings.AudioOutputDeviceId ??= "";
                 settings.SavedProjectorDisplays ??= new();
                 if (string.IsNullOrWhiteSpace(settings.Language))
                     settings.Language = "auto";

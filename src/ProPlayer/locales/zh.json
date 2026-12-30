@@ -96,6 +96,8 @@
   "subs.jump": "跳转到该行",
   "subs.copied": "已复制文本",
   "subs.saved": "字幕已保存",
+  "subtitles.open_file": "打开字幕文件…",
+  "subtitles.open_file_short": "文件…",
 
   "info.file": "文件",
   "info.size": "大小",
@@ -204,6 +206,10 @@
   "settings.logCopied": "日志已复制到剪贴板",
   "settings.logCleared": "日志已清空",
   "settings.logEmpty": "暂无记录",
+  "settings.audio_device": "音频输出设备",
+  "settings.audio_device_default": "系统默认",
+  "settings.loudness_norm": "响度均衡",
+  "volume.boost_hint": "音量：{0}%（最高 300%）",
 
   "update.available_title": "发现新版本",
   "update.available_body": "ProPlayer {0} 已发布（当前版本：{1}）。",

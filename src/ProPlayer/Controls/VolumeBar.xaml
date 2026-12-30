@@ -92,6 +92,19 @@
                     HorizontalAlignment="Left"
                     VerticalAlignment="Center" />
 
+            <Canvas x:Name="TickCanvas"
+                    Height="28"
+                    HorizontalAlignment="Stretch"
+                    VerticalAlignment="Center">
+                <Border x:Name="UnityTick"
+                        Width="1.5"
+                        Height="9"
+                        CornerRadius="0.75"
+                        Background="#80FFFFFF"
+                        Canvas.Top="9.5"
+                        Canvas.Left="0" />
+            </Canvas>
+
             <Canvas x:Name="ThumbCanvas"
                     Height="28"
                     HorizontalAlignment="Stretch"

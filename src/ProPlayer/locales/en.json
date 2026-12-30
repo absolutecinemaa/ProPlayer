@@ -96,6 +96,8 @@
   "subs.jump": "Jump to line",
   "subs.copied": "Text copied",
   "subs.saved": "Subtitles saved",
+  "subtitles.open_file": "Open subtitle file…",
+  "subtitles.open_file_short": "File…",
 
   "info.file": "File",
   "info.size": "Size",
@@ -204,6 +206,10 @@
   "settings.logCopied": "Log copied to clipboard",
   "settings.logCleared": "Log cleared",
   "settings.logEmpty": "No entries yet",
+  "settings.audio_device": "Audio output device",
+  "settings.audio_device_default": "System default",
+  "settings.loudness_norm": "Loudness normalization",
+  "volume.boost_hint": "Volume: {0}% (up to 300%)",
 
   "update.available_title": "Update available",
   "update.available_body": "ProPlayer {0} is available (current: {1}).",

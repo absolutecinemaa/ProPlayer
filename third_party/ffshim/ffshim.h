@@ -100,6 +100,11 @@ FFSHIM_API int32_t ffp_seek_us(void* h, int64_t us);
  * Returns number of frames (per channel) written, 0 on EOF, <0 on error. */
 FFSHIM_API int32_t ffp_read_audio(void* h, FFPAudioFormat* fmt, float* out, int32_t max_frames);
 
+/* Presentation timestamp in microseconds of the first output sample returned by
+ * the most recent successful ffp_read_audio call (adjusted for swr delay), or -1
+ * if unavailable / reset by open, seek, or stream switch. */
+FFSHIM_API int64_t ffp_last_audio_pts_us(void* h);
+
 /* Reconfigure audio output format (the shim resamples to it). Call after open. */
 FFSHIM_API int32_t ffp_set_audio_output(void* h, int32_t sample_rate, int32_t channels);
 

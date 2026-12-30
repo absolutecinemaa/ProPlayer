@@ -18,10 +18,14 @@ public sealed partial class VolumeBar : UserControl
     private const double ThumbHalfWidth = 7.5;
     private const double ThumbHaloHalfWidth = 13.0;
     private const double ThumbHoverRadius = 12.0;
+    private const float MaxVolume = 3f;
+    private const double UnityFraction = 2.0 / 3.0;
+    private const double BoostFraction = 1.0 / 3.0;
 
     private enum ThumbVisualState { Normal, Hovered, Dragging }
 
     private static readonly SolidColorBrush ActiveFillBrush = new(Color.FromArgb(255, 232, 236, 242));
+    private static readonly SolidColorBrush BoostFillBrush = new(Color.FromArgb(255, 245, 184, 65));
     private static readonly SolidColorBrush MutedFillBrush = new(Color.FromArgb(85, 255, 255, 255));
 
     private float _volume = 1f;
@@ -46,13 +50,13 @@ public sealed partial class VolumeBar : UserControl
         FillBar.Background = ActiveFillBrush;
     }
 
-    /// <summary>Volume level clamped to [0, 1].</summary>
+    /// <summary>Volume level clamped to [0, 3] (0%..300%).</summary>
     public float Volume
     {
         get => _volume;
         set
         {
-            float clamped = float.IsNaN(value) || float.IsInfinity(value) ? 0f : Math.Clamp(value, 0f, 1f);
+            float clamped = float.IsNaN(value) || float.IsInfinity(value) ? 0f : Math.Clamp(value, 0f, MaxVolume);
             if (clamped == _volume) return;
             _volume = clamped;
             UpdateVisuals();
@@ -67,11 +71,11 @@ public sealed partial class VolumeBar : UserControl
         {
             if (_isMuted == value) return;
             _isMuted = value;
-            FillBar.Background = _isMuted ? MutedFillBrush : ActiveFillBrush;
+            UpdateFillBrush();
         }
     }
 
-    /// <summary>Raised when the user clicks or drags to change the volume (0..1).</summary>
+    /// <summary>Raised when the user clicks or drags to change the volume (0..3).</summary>
     public event Action<float>? VolumeChanged;
 
     private void OnBarPointerEntered(object sender, PointerRoutedEventArgs e)
@@ -132,7 +136,8 @@ public sealed partial class VolumeBar : UserControl
         if (IsCtrlDown() && width > 0.0)
         {
             double deltaX = rawX - _lastRawPointerX;
-            next = (float)Math.Clamp(_volume + (deltaX * FineDragScale) / width, 0.0, 1.0);
+            double nextFrac = Math.Clamp(VolumeToFraction(_volume) + (deltaX * FineDragScale) / width, 0.0, 1.0);
+            next = FractionToVolume(nextFrac);
         }
         else
         {
@@ -161,7 +166,8 @@ public sealed partial class VolumeBar : UserControl
         if (IsCtrlDown() && width > 0.0)
         {
             double deltaX = rawX - _lastRawPointerX;
-            next = (float)Math.Clamp(_volume + (deltaX * FineDragScale) / width, 0.0, 1.0);
+            double nextFrac = Math.Clamp(VolumeToFraction(_volume) + (deltaX * FineDragScale) / width, 0.0, 1.0);
+            next = FractionToVolume(nextFrac);
         }
         else
         {
@@ -212,15 +218,43 @@ public sealed partial class VolumeBar : UserControl
         UpdateVisuals();
     }
 
+    private static double VolumeToFraction(float volume)
+    {
+        float v = Math.Clamp(volume, 0f, MaxVolume);
+        if (v <= 1f)
+            return v * UnityFraction;
+        return UnityFraction + ((v - 1f) / (MaxVolume - 1f)) * BoostFraction;
+    }
+
+    private static float FractionToVolume(double fraction)
+    {
+        double f = Math.Clamp(fraction, 0.0, 1.0);
+        if (f <= UnityFraction)
+            return (float)(f / UnityFraction);
+        return (float)(1.0 + ((f - UnityFraction) / BoostFraction) * (MaxVolume - 1f));
+    }
+
     private float ComputeVolume(double rawX)
     {
         double width = TrackHost.ActualWidth;
         if (width <= 0.0 || double.IsNaN(rawX)) return 0f;
-        return (float)Math.Clamp(rawX / width, 0.0, 1.0);
+        return FractionToVolume(rawX / width);
+    }
+
+    private void UpdateFillBrush()
+    {
+        if (_isMuted)
+            FillBar.Background = MutedFillBrush;
+        else if (_volume > 1.001f)
+            FillBar.Background = BoostFillBrush;
+        else
+            FillBar.Background = ActiveFillBrush;
     }
 
     private void UpdateVisuals()
     {
+        UpdateFillBrush();
+
         double width = TrackHost.ActualWidth;
         if (width <= 0.0 || double.IsNaN(width))
         {
@@ -228,10 +262,13 @@ public sealed partial class VolumeBar : UserControl
             FillBar.Width = 0.0;
             Canvas.SetLeft(Thumb, -ThumbHalfWidth);
             Canvas.SetLeft(ThumbHalo, -ThumbHaloHalfWidth);
+            Canvas.SetLeft(UnityTick, -0.75);
             return;
         }
 
-        double x = _volume * width;
+        Canvas.SetLeft(UnityTick, width * UnityFraction - 0.75);
+
+        double x = VolumeToFraction(_volume) * width;
         _thumbCenterX = x;
         FillBar.Width = x;
         Canvas.SetLeft(Thumb, x - ThumbHalfWidth);

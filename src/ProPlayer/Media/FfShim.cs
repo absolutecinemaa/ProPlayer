@@ -109,6 +109,9 @@ internal static unsafe class FfShim
     public static extern int ffp_read_audio(IntPtr h, out AudioFormat fmt, float[] buffer, int maxFrames);
 
     [DllImport(Dll, CallingConvention = CallingConvention.Cdecl)]
+    public static extern long ffp_last_audio_pts_us(IntPtr h);
+
+    [DllImport(Dll, CallingConvention = CallingConvention.Cdecl)]
     public static extern int ffp_set_audio_output(IntPtr h, int sampleRate, int channels);
 
     [DllImport(Dll, CallingConvention = CallingConvention.Cdecl)]

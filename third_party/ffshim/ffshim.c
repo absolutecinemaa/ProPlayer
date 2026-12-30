@@ -109,6 +109,8 @@ typedef struct FFP {
     int has_frame;
 
     int64_t last_pts_us;
+    int64_t last_audio_pts_us;
+    int64_t last_audio_end_pts_us;
     int64_t video_skip_until_us;
     int     video_skip_count;
     int64_t audio_skip_until_us;
@@ -186,6 +188,8 @@ void* ffp_create(void)
     f->sstream = -1;
     f->video_skip_until_us = -1;
     f->audio_skip_until_us = -1;
+    f->last_audio_pts_us = -1;
+    f->last_audio_end_pts_us = -1;
     f->in_fmt = -1;
     f->out_fmt = -1;
     f->pkt = av_packet_alloc();
@@ -499,6 +503,8 @@ int32_t ffp_open(void* h, const char* path, int32_t hw)
 
     f->demux_eof = f->video_eof = f->audio_eof = 0;
     f->last_pts_us = 0;
+    f->last_audio_pts_us = -1;
+    f->last_audio_end_pts_us = -1;
     f->hw_failed = 0;
     f->video_skip_until_us = -1;
     f->video_skip_count = 0;
@@ -536,6 +542,8 @@ void ffp_close(void* h)
     f->video_skip_until_us = -1;
     f->video_skip_count = 0;
     f->audio_skip_until_us = -1;
+    f->last_audio_pts_us = -1;
+    f->last_audio_end_pts_us = -1;
     f->vstream = f->astream = -1;
     f->demux_eof = f->video_eof = f->audio_eof = 0;
 }
@@ -949,8 +957,10 @@ int32_t ffp_seek_us(void* h, int64_t us)
     f->demux_eof = f->video_eof = f->audio_eof = 0;
     f->video_skip_until_us = -1;
     f->video_skip_count = 0;
-    f->audio_skip_until_us = -1;
+    f->audio_skip_until_us = (us > 0) ? us : -1;
     f->last_pts_us = us;
+    f->last_audio_pts_us = -1;
+    f->last_audio_end_pts_us = -1;
     return 0;
 }
 
@@ -965,7 +975,17 @@ int32_t ffp_set_audio_output(void* h, int32_t sample_rate, int32_t channels)
 
     swr_free(&f->swr);
     av_channel_layout_uninit(&f->afmt_layout);
-    av_channel_layout_default(&f->afmt_layout, channels);
+    if (channels == 6) {
+        /* Maps 6 channels to 5.1 (FL,FR,FC,LFE,surround L/R) matching Windows KSAUDIO_SPEAKER_5POINT1. */
+        AVChannelLayout layout = AV_CHANNEL_LAYOUT_5POINT1;
+        av_channel_layout_copy(&f->afmt_layout, &layout);
+    } else if (channels == 8) {
+        /* Maps 8 channels to 7.1 (FL,FR,FC,LFE,BL,BR,SL,SR) matching Windows KSAUDIO_SPEAKER_7POINT1. */
+        AVChannelLayout layout = AV_CHANNEL_LAYOUT_7POINT1;
+        av_channel_layout_copy(&f->afmt_layout, &layout);
+    } else {
+        av_channel_layout_default(&f->afmt_layout, channels);
+    }
 
     int ret = swr_alloc_set_opts2(&f->swr,
                                   &f->afmt_layout, AV_SAMPLE_FMT_FLT, sample_rate,
@@ -1051,6 +1071,8 @@ int32_t ffp_select_audio(void* h, int32_t stream_index)
     pktq_clear(&f->aq);
     f->audio_eof = 0;
     f->audio_skip_until_us = -1;
+    f->last_audio_pts_us = -1;
+    f->last_audio_end_pts_us = -1;
     f->astream = -1;
 
     AVCodecContext* ndec = NULL;
@@ -1069,6 +1091,12 @@ int32_t ffp_select_audio(void* h, int32_t stream_index)
     return 0;
 }
 
+int64_t ffp_last_audio_pts_us(void* h)
+{
+    FFP* f = (FFP*)h;
+    return f ? f->last_audio_pts_us : -1;
+}
+
 int32_t ffp_read_audio(void* h, FFPAudioFormat* fmt, float* out, int32_t max_frames)
 {
     FFP* f = (FFP*)h;
@@ -1083,28 +1111,60 @@ int32_t ffp_read_audio(void* h, FFPAudioFormat* fmt, float* out, int32_t max_fra
         int ret = avcodec_receive_frame(f->adec, f->aframe);
         if (ret == 0) {
             eagain_spins = 0;
-            if (f->audio_skip_until_us >= 0 && f->astream >= 0) {
+            int64_t frame_pts_us = AV_NOPTS_VALUE;
+            if (f->astream >= 0) {
                 AVStream* ast = f->fmt->streams[f->astream];
                 int64_t ts = f->aframe->best_effort_timestamp;
                 if (ts == AV_NOPTS_VALUE) ts = f->aframe->pts;
-                int64_t pts_us = ts_to_us(f, ast, ts);
-                if (pts_us != AV_NOPTS_VALUE) {
-                    if (pts_us < f->audio_skip_until_us - 1000) continue;
-                    f->audio_skip_until_us = -1;
-                }
+                frame_pts_us = ts_to_us(f, ast, ts);
             }
+            if (f->audio_skip_until_us >= 0 && frame_pts_us != AV_NOPTS_VALUE) {
+                if (frame_pts_us < f->audio_skip_until_us - 1000) continue;
+                f->audio_skip_until_us = -1;
+            }
+            int64_t delay_samples = (f->afmt.sample_rate > 0)
+                ? swr_get_delay(f->swr, f->afmt.sample_rate)
+                : 0;
             uint8_t* dst[1] = { (uint8_t*)out };
             int got = swr_convert(f->swr, dst, max_frames,
                                   (const uint8_t**)f->aframe->extended_data,
                                   f->aframe->nb_samples);
             if (got < 0) { set_err(f, got); return got; }
             if (got == 0) continue; /* resampler buffering delay, not EOF */
+            if (frame_pts_us != AV_NOPTS_VALUE && f->afmt.sample_rate > 0) {
+                AVRational sr_q = { 1, f->afmt.sample_rate };
+                int64_t delay_us = (delay_samples > 0)
+                    ? av_rescale_q(delay_samples, sr_q, AV_TIME_BASE_Q)
+                    : 0;
+                int64_t out_pts_us = frame_pts_us - delay_us;
+                if (out_pts_us == -1) out_pts_us = 0;
+                f->last_audio_pts_us = out_pts_us;
+                int64_t dur_us = av_rescale_q(got, sr_q, AV_TIME_BASE_Q);
+                int64_t end_pts_us = out_pts_us + dur_us;
+                if (end_pts_us == -1) end_pts_us = 0;
+                f->last_audio_end_pts_us = end_pts_us;
+            } else {
+                f->last_audio_pts_us = -1;
+                f->last_audio_end_pts_us = -1;
+            }
             return got;
         }
         if (ret == AVERROR_EOF) {
             uint8_t* dst[1] = { (uint8_t*)out };
             int got = swr_convert(f->swr, dst, max_frames, NULL, 0);
-            if (got > 0) return got;
+            if (got > 0) {
+                if (f->last_audio_end_pts_us != -1 && f->afmt.sample_rate > 0) {
+                    AVRational sr_q = { 1, f->afmt.sample_rate };
+                    f->last_audio_pts_us = f->last_audio_end_pts_us;
+                    int64_t dur_us = av_rescale_q(got, sr_q, AV_TIME_BASE_Q);
+                    int64_t end_pts_us = f->last_audio_end_pts_us + dur_us;
+                    if (end_pts_us == -1) end_pts_us = 0;
+                    f->last_audio_end_pts_us = end_pts_us;
+                } else {
+                    f->last_audio_pts_us = -1;
+                }
+                return got;
+            }
             return 0;
         }
         if (ret != AVERROR(EAGAIN)) { set_err(f, ret); return ret; }

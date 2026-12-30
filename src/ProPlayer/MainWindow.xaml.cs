@@ -216,7 +216,9 @@ public sealed partial class MainWindow : Window
     private List<SubtitleEvent> _sidecarSubtitles = new();
     private List<SubtitleEvent> _editableSubtitles = new();
     private bool _useSidecarSubtitles;
-    private bool _sidecarOverlayEnabled;
+    private bool _subtitleOverlayVisible;
+    private string _sidecarLabel = "SRT";
+    private bool _suppressLoudnessFlyoutSlider;
     private int _editingSubtitleIndex = -1;
     private int _activeSubtitleIndex = -1;
     private string _subtitleSearchQuery = "";
@@ -293,7 +295,7 @@ public sealed partial class MainWindow : Window
         _barStyle = _settings.BarStyle;
         _hardwareDecode = _settings.HardwareDecode;
         _checkerboard = _settings.Checkerboard;
-        _volume = Math.Clamp(_settings.Volume, 0f, 1f);
+        _volume = Math.Clamp(_settings.Volume, 0f, 3f);
         _timeMode = _settings.TimeMode;
 
         Title = "ProPlayer";
@@ -503,6 +505,7 @@ public sealed partial class MainWindow : Window
             (2f, SpeedPreset20),
         };
         ApplyMonochromeResources(SpeedSlider.Resources);
+        ApplyMonochromeResources(LoudnessFlyoutSlider.Resources);
         ApplyMonochromeResources(MarkerNoteInput.Resources);
         ApplyMonochromeResources(SubtitleSearchInput.Resources);
         ApplyMonochromeResources(WhisperModelCombo.Resources);
@@ -581,6 +584,9 @@ public sealed partial class MainWindow : Window
         MarkerNoteInput.PlaceholderText = Loc.T("drawer.marker_placeholder");
         ToolTipService.SetToolTip(AddMarkerConfirmButton, Loc.T("drawer.marker_add_tooltip"));
         SubtitleSearchInput.PlaceholderText = Loc.T("subs.searchPlaceholder");
+        LoadSubtitleFileText.Text = Loc.T("subtitles.open_file_short");
+        ToolTipService.SetToolTip(LoadSubtitleFileButton, Loc.T("subtitles.open_file"));
+        LoudnessFlyoutHeader.Text = Loc.T("settings.loudness_norm");
         UpdateWhisperLocalizedLabels();
         UpdateWhisperButtonLabel();
 
@@ -966,15 +972,14 @@ public sealed partial class MainWindow : Window
             return;
         }
 
-        if (_useSidecarSubtitles && !_sidecarOverlayEnabled)
+        int activeIdx = FindSubtitleIndexAt(_editableSubtitles, posUs);
+        SetActiveSubtitleHighlight(activeIdx);
+
+        if (!_subtitleOverlayVisible)
         {
-            SetActiveSubtitleHighlight(-1);
             SubtitleBox.Visibility = Visibility.Collapsed;
             return;
         }
-
-        int activeIdx = FindSubtitleIndexAt(_editableSubtitles, posUs);
-        SetActiveSubtitleHighlight(activeIdx);
 
         string? text = activeIdx >= 0 ? _editableSubtitles[activeIdx].Text : null;
         if (string.IsNullOrWhiteSpace(text))
@@ -1370,7 +1375,8 @@ public sealed partial class MainWindow : Window
             _sidecarSubtitles = new List<SubtitleEvent>();
             _editableSubtitles = new List<SubtitleEvent>();
             _useSidecarSubtitles = false;
-            _sidecarOverlayEnabled = false;
+            _subtitleOverlayVisible = false;
+            _sidecarLabel = "SRT";
             _editingSubtitleIndex = -1;
             _activeSubtitleIndex = -1;
             _renderedSubtitleCards.Clear();
@@ -1535,12 +1541,15 @@ public sealed partial class MainWindow : Window
         try
         {
             bool hardwareDecode = _hardwareDecode;
+            string? audioDeviceId = string.IsNullOrWhiteSpace(_settings.AudioOutputDeviceId)
+                ? null
+                : _settings.AudioOutputDeviceId;
             var opened = await Task.Run(() =>
             {
                 var p = new VideoPlayer();
                 try
                 {
-                    p.Open(path, hardwareDecode, profile.IsSlow, deferAudioInit: true);
+                    p.Open(path, hardwareDecode, profile.IsSlow, deferAudioInit: true, audioDeviceId: audioDeviceId);
                     long sz = 0;
                     try { sz = new System.IO.FileInfo(path).Length; } catch { }
                     var mk = p.Info.HasVideo ? MarkerStore.Load(path) : new MarkerFile();
@@ -1570,17 +1579,19 @@ public sealed partial class MainWindow : Window
             var player = opened.Player;
             _player = player;
             player.LoopEnabled = _loopEnabled;
+            player.SetLoudnessNormalization(_settings.LoudnessNormStrength);
             player.InitializeAudioAndStart();
             _currentSourceProfile = profile;
             _currentSize = opened.Size;
             _markers = opened.Markers;
             _markersPath = player.Info.HasVideo ? path : null;
             _sidecarSubtitles = opened.SidecarSubtitles;
+            _sidecarLabel = "SRT";
             _editingSubtitleIndex = -1;
             _activeSubtitleIndex = -1;
             _renderedSubtitleCards.Clear();
             _useSidecarSubtitles = _sidecarSubtitles.Count > 0;
-            _sidecarOverlayEnabled = _sidecarSubtitles.Count > 0;
+            _subtitleOverlayVisible = _sidecarSubtitles.Count > 0;
             _editableSubtitles = _useSidecarSubtitles ? new List<SubtitleEvent>(_sidecarSubtitles) : new List<SubtitleEvent>();
             _subtitleSearchQuery = "";
             SubtitleSearchInput.Text = "";
@@ -2066,7 +2077,8 @@ public sealed partial class MainWindow : Window
             _sidecarSubtitles = new List<SubtitleEvent>();
             _editableSubtitles = new List<SubtitleEvent>();
             _useSidecarSubtitles = false;
-            _sidecarOverlayEnabled = false;
+            _subtitleOverlayVisible = false;
+            _sidecarLabel = "SRT";
             _editingSubtitleIndex = -1;
             _activeSubtitleIndex = -1;
             _renderedSubtitleCards.Clear();
@@ -3199,7 +3211,7 @@ public sealed partial class MainWindow : Window
         int audioCount = _player.Streams.Count(s => s.Type == 1);
         int subCount = _player.Streams.Count(s => s.Type == 2);
         AudioTracksButton.Visibility = audioCount > 1 ? Visibility.Visible : Visibility.Collapsed;
-        SubtitlesButton.Visibility = _player.Info.HasVideo && (subCount > 0 || _sidecarSubtitles.Count > 0)
+        SubtitlesButton.Visibility = _player.Info.HasVideo && (subCount > 0 || _sidecarSubtitles.Count > 0 || _editableSubtitles.Count > 0)
             ? Visibility.Visible
             : Visibility.Collapsed;
     }
@@ -3214,7 +3226,7 @@ public sealed partial class MainWindow : Window
         }
 
         AudioTracksButton.Opacity = 1.0;
-        SubActiveDot.Opacity = (_player.SubtitleStreamIndex >= 0 || (_useSidecarSubtitles && _sidecarOverlayEnabled)) ? 1.0 : 0.0;
+        SubActiveDot.Opacity = (_subtitleOverlayVisible && _editableSubtitles.Count > 0) ? 1.0 : 0.0;
     }
 
     private void OnAudioFlyoutOpening(object sender, object e)
@@ -3275,27 +3287,29 @@ public sealed partial class MainWindow : Window
         var subs = _player.Streams.Where(s => s.Type == 2).ToList();
         if (subs.Count == 0)
         {
-            if (_sidecarSubtitles.Count > 0)
+            if (_sidecarSubtitles.Count > 0 || _editableSubtitles.Count > 0)
             {
-                if (!_useSidecarSubtitles || !_sidecarOverlayEnabled)
+                if (!_subtitleOverlayVisible)
                 {
-                    _useSidecarSubtitles = true;
-                    _sidecarOverlayEnabled = true;
-                    _editableSubtitles = new List<SubtitleEvent>(_sidecarSubtitles);
-                    _activeSubtitleIndex = -1;
+                    if (_editableSubtitles.Count == 0 && _sidecarSubtitles.Count > 0)
+                    {
+                        _useSidecarSubtitles = true;
+                        _editableSubtitles = new List<SubtitleEvent>(_sidecarSubtitles);
+                        _activeSubtitleIndex = -1;
+                        RefreshDrawerSubtitlesIfOpen();
+                    }
+                    _subtitleOverlayVisible = true;
                     UpdateTrackIndicators();
-                    RefreshDrawerSubtitlesIfOpen();
                     UpdateSubtitle(_player.PositionUs);
-                    ShowToast(Loc.T("tracks.subtitles_selected", "SRT"));
-                    ShowHud(SubGlyph, "SRT");
+                    ShowToast(Loc.T("tracks.subtitles_selected", _sidecarLabel));
+                    ShowHud(SubGlyph, _sidecarLabel);
                 }
                 else
                 {
-                    _sidecarOverlayEnabled = false;
-                    _activeSubtitleIndex = -1;
+                    // Toggle center overlay only; keep SideDrawer list and live active-line highlight intact.
+                    _subtitleOverlayVisible = false;
                     SubtitleBox.Visibility = Visibility.Collapsed;
                     UpdateTrackIndicators();
-                    RefreshDrawerSubtitlesIfOpen();
                     ShowToast(Loc.T("tracks.subtitles_off"));
                     ShowHud(SubGlyph, Loc.T("tracks.subtitles_off_short"));
                 }
@@ -3306,62 +3320,62 @@ public sealed partial class MainWindow : Window
             return;
         }
 
-        if (_useSidecarSubtitles && _sidecarOverlayEnabled)
+        if (_subtitleOverlayVisible && _useSidecarSubtitles)
         {
-            _useSidecarSubtitles = false;
-            _sidecarOverlayEnabled = false;
-            _player.SelectSubtitle(-1);
-            _editableSubtitles = new List<SubtitleEvent>();
-            _activeSubtitleIndex = -1;
+            // Toggle center overlay only; keep SideDrawer list and live active-line highlight intact.
+            _subtitleOverlayVisible = false;
             SubtitleBox.Visibility = Visibility.Collapsed;
             UpdateTrackIndicators();
-            RefreshDrawerSubtitlesIfOpen();
             ShowToast(Loc.T("tracks.subtitles_off"));
             ShowHud(SubGlyph, Loc.T("tracks.subtitles_off_short"));
             return;
         }
 
         int cur = subs.FindIndex(s => s.Index == _player.SubtitleStreamIndex);
-        int nextPos = cur + 1;
+        int nextPos = !_subtitleOverlayVisible ? 0 : cur + 1;
         if (nextPos >= subs.Count)
         {
             if (_sidecarSubtitles.Count > 0)
             {
-                _player.SelectSubtitle(-1);
                 _useSidecarSubtitles = true;
-                _sidecarOverlayEnabled = true;
+                _subtitleOverlayVisible = true;
                 _editableSubtitles = new List<SubtitleEvent>(_sidecarSubtitles);
+                _editingSubtitleIndex = -1;
                 _activeSubtitleIndex = -1;
                 UpdateTrackIndicators();
                 RefreshDrawerSubtitlesIfOpen();
                 UpdateSubtitle(_player.PositionUs);
-                ShowToast(Loc.T("tracks.subtitles_selected", "SRT"));
-                ShowHud(SubGlyph, "SRT");
+                ShowToast(Loc.T("tracks.subtitles_selected", _sidecarLabel));
+                ShowHud(SubGlyph, _sidecarLabel);
                 return;
             }
 
-            _player.SelectSubtitle(-1);
-            _useSidecarSubtitles = false;
-            _sidecarOverlayEnabled = false;
-            _editableSubtitles = new List<SubtitleEvent>();
-            _activeSubtitleIndex = -1;
+            // Toggle center overlay only; keep SideDrawer list and live active-line highlight intact.
+            _subtitleOverlayVisible = false;
             SubtitleBox.Visibility = Visibility.Collapsed;
             UpdateTrackIndicators();
-            RefreshDrawerSubtitlesIfOpen();
             ShowToast(Loc.T("tracks.subtitles_off"));
             ShowHud(SubGlyph, Loc.T("tracks.subtitles_off_short"));
             return;
         }
 
         var next = subs[nextPos];
-        if (_player.SelectSubtitle(next.Index))
+        string label = string.IsNullOrWhiteSpace(next.Language) || next.Language == "und" ? next.Codec : next.Language;
+        if (!_useSidecarSubtitles && next.Index == _player.SubtitleStreamIndex && _editableSubtitles.Count > 0)
+        {
+            _subtitleOverlayVisible = true;
+            UpdateTrackIndicators();
+            UpdateSubtitle(_player.PositionUs);
+            ShowToast(Loc.T("tracks.subtitles_selected", label));
+            ShowHud(SubGlyph, label);
+        }
+        else if (_player.SelectSubtitle(next.Index))
         {
             _useSidecarSubtitles = false;
-            _sidecarOverlayEnabled = false;
+            _subtitleOverlayVisible = true;
             _editingSubtitleIndex = -1;
             _activeSubtitleIndex = -1;
             _editableSubtitles = new List<SubtitleEvent>(_player.GetSubtitleEvents());
-            string label = string.IsNullOrWhiteSpace(next.Language) || next.Language == "und" ? next.Codec : next.Language;
             UpdateTrackIndicators();
             RefreshDrawerSubtitlesIfOpen();
             UpdateSubtitle(_player.PositionUs);
@@ -3379,46 +3393,48 @@ public sealed partial class MainWindow : Window
         SubtitlesFlyout.Items.Clear();
         if (_player is null) return;
 
-        bool sidecarActive = _useSidecarSubtitles && _sidecarOverlayEnabled;
+        bool sidecarActive = _subtitleOverlayVisible && _useSidecarSubtitles && _sidecarSubtitles.Count > 0;
         var off = new ToggleMenuFlyoutItem
         {
             Text = Loc.T("tracks.subtitles_off_short"),
-            IsChecked = _player.SubtitleStreamIndex < 0 && !sidecarActive,
+            IsChecked = !_subtitleOverlayVisible,
         };
         off.Click += (_, _) =>
         {
-            _player?.SelectSubtitle(-1);
-            _useSidecarSubtitles = false;
-            _sidecarOverlayEnabled = false;
-            _editingSubtitleIndex = -1;
-            _activeSubtitleIndex = -1;
-            _editableSubtitles = new List<SubtitleEvent>();
+            // Toggle center overlay only; keep SideDrawer list and live active-line highlight intact.
+            _subtitleOverlayVisible = false;
             SubtitleBox.Visibility = Visibility.Collapsed;
             UpdateTrackIndicators();
-            RefreshDrawerSubtitlesIfOpen();
             ShowHud(SubGlyph, Loc.T("tracks.subtitles_off_short"));
         };
         SubtitlesFlyout.Items.Add(off);
 
         if (_sidecarSubtitles.Count > 0)
         {
+            string extLabel = _sidecarLabel;
             var sidecarItem = new ToggleMenuFlyoutItem
             {
-                Text = "SRT",
+                Text = extLabel,
                 IsChecked = sidecarActive,
             };
             sidecarItem.Click += (_, _) =>
             {
-                _player?.SelectSubtitle(-1);
-                _useSidecarSubtitles = true;
-                _sidecarOverlayEnabled = true;
-                _editingSubtitleIndex = -1;
-                _activeSubtitleIndex = -1;
-                _editableSubtitles = new List<SubtitleEvent>(_sidecarSubtitles);
+                if (_useSidecarSubtitles && _editableSubtitles.Count > 0)
+                {
+                    _subtitleOverlayVisible = true;
+                }
+                else
+                {
+                    _useSidecarSubtitles = true;
+                    _subtitleOverlayVisible = true;
+                    _editingSubtitleIndex = -1;
+                    _activeSubtitleIndex = -1;
+                    _editableSubtitles = new List<SubtitleEvent>(_sidecarSubtitles);
+                    RefreshDrawerSubtitlesIfOpen();
+                }
                 UpdateTrackIndicators();
-                RefreshDrawerSubtitlesIfOpen();
                 UpdateSubtitle(_player?.PositionUs ?? 0);
-                ShowHud(SubGlyph, "SRT");
+                ShowHud(SubGlyph, extLabel);
             };
             SubtitlesFlyout.Items.Add(sidecarItem);
         }
@@ -3432,15 +3448,22 @@ public sealed partial class MainWindow : Window
             var item = new ToggleMenuFlyoutItem
             {
                 Text = label,
-                IsChecked = !sidecarActive && s.Index == _player.SubtitleStreamIndex,
+                IsChecked = _subtitleOverlayVisible && !sidecarActive && s.Index == _player.SubtitleStreamIndex,
             };
             int index = s.Index;
             item.Click += (_, _) =>
             {
-                if (_player is not null && _player.SelectSubtitle(index))
+                if (_player is not null && !_useSidecarSubtitles && index == _player.SubtitleStreamIndex && _editableSubtitles.Count > 0)
+                {
+                    _subtitleOverlayVisible = true;
+                    UpdateTrackIndicators();
+                    UpdateSubtitle(_player.PositionUs);
+                    ShowHud(SubGlyph, label);
+                }
+                else if (_player is not null && _player.SelectSubtitle(index))
                 {
                     _useSidecarSubtitles = false;
-                    _sidecarOverlayEnabled = false;
+                    _subtitleOverlayVisible = true;
                     _editingSubtitleIndex = -1;
                     _activeSubtitleIndex = -1;
                     _editableSubtitles = new List<SubtitleEvent>(_player.GetSubtitleEvents());
@@ -3459,6 +3482,63 @@ public sealed partial class MainWindow : Window
 
         if (SubtitlesFlyout.Items.Count == 1)
             SubtitlesFlyout.Items.Add(new MenuFlyoutItem { Text = Loc.T("tracks.no_subtitles"), IsEnabled = false });
+
+        SubtitlesFlyout.Items.Add(new MenuFlyoutSeparator());
+        var openFileItem = new MenuFlyoutItem { Text = Loc.T("subtitles.open_file") };
+        openFileItem.Click += (_, _) => _ = PickSubtitleFileAsync();
+        SubtitlesFlyout.Items.Add(openFileItem);
+    }
+
+    private void OnOpenSubtitleFileClick(object sender, RoutedEventArgs e)
+    {
+        _ = PickSubtitleFileAsync();
+    }
+
+    private async Task PickSubtitleFileAsync()
+    {
+        if (_player is null || _isPhoto) return;
+        try
+        {
+            var picker = new FileOpenPicker();
+            var hwnd = WinRT.Interop.WindowNative.GetWindowHandle(this);
+            WinRT.Interop.InitializeWithWindow.Initialize(picker, hwnd);
+            picker.FileTypeFilter.Add(".srt");
+            picker.FileTypeFilter.Add(".vtt");
+            picker.FileTypeFilter.Add(".ass");
+            picker.FileTypeFilter.Add(".ssa");
+            picker.SuggestedStartLocation = PickerLocationId.VideosLibrary;
+
+            var file = await picker.PickSingleFileAsync();
+            if (file is null || _closing) return;
+
+            string subPath = file.Path;
+            var events = await Task.Run(() => SubtitleStore.LoadFromFile(subPath));
+            if (_closing || _player is null) return;
+
+            string fileName = System.IO.Path.GetFileName(subPath);
+            if (events.Count == 0)
+            {
+                ShowToast(Loc.T("tracks.no_subtitles"));
+                return;
+            }
+
+            _sidecarSubtitles = events;
+            _sidecarLabel = fileName;
+            _editableSubtitles = new List<SubtitleEvent>(events);
+            _useSidecarSubtitles = true;
+            _subtitleOverlayVisible = true;
+            _editingSubtitleIndex = -1;
+            _activeSubtitleIndex = -1;
+
+            UpdateTrackIndicators();
+            RefreshDrawerSubtitlesIfOpen();
+            UpdateSubtitle(_player.PositionUs);
+            ShowToast(Loc.T("tracks.subtitles_selected", fileName));
+        }
+        catch (Exception ex)
+        {
+            ShowError(Loc.T("toast.open_dialog_error", ex.Message));
+        }
     }
 
     // ====================== playback speed ======================
@@ -4543,6 +4623,7 @@ public sealed partial class MainWindow : Window
 
     private void UpdateWhisperButtonLabel()
     {
+        LoadSubtitleFileButton.IsEnabled = !_isPhoto && _player is not null;
         if (_whisperCts is not null)
         {
             WhisperActionButton.Content = Loc.T("subs.cancel");
@@ -4792,7 +4873,7 @@ public sealed partial class MainWindow : Window
             _editableSubtitles[index] = _editableSubtitles[index] with { Text = cleaned };
             _sidecarSubtitles = new List<SubtitleEvent>(_editableSubtitles);
             _useSidecarSubtitles = true;
-            _sidecarOverlayEnabled = true;
+            _subtitleOverlayVisible = true;
 
             if (_currentPath is not null)
             {
@@ -4914,9 +4995,10 @@ public sealed partial class MainWindow : Window
             }
 
             _sidecarSubtitles = new List<SubtitleEvent>(events);
+            _sidecarLabel = "SRT";
             _editableSubtitles = new List<SubtitleEvent>(events);
             _useSidecarSubtitles = true;
-            _sidecarOverlayEnabled = true;
+            _subtitleOverlayVisible = true;
             _editingSubtitleIndex = -1;
             _activeSubtitleIndex = -1;
 
@@ -5205,7 +5287,7 @@ public sealed partial class MainWindow : Window
 
     private void OnVolumeBarChanged(float volume)
     {
-        _volume = Math.Clamp(volume, 0f, 1f);
+        _volume = Math.Clamp(volume, 0f, 3f);
         if (_muted && _volume > 0f) _muted = false;
         _settings.Volume = _volume;
         SettingsStore.Save(_settings);
@@ -5214,7 +5296,7 @@ public sealed partial class MainWindow : Window
 
     private void AdjustVolume(float delta, bool withHud = true)
     {
-        float next = Math.Clamp(_volume + delta, 0f, 1f);
+        float next = Math.Clamp(_volume + delta, 0f, 3f);
         if (next > 0f && _muted) _muted = false;
         _volume = next;
         VolumeBar.Volume = _volume;
@@ -5223,6 +5305,28 @@ public sealed partial class MainWindow : Window
         ApplyVolumeToPlayer();
         if (withHud)
             ShowHud(CurrentVolumeGlyph(), $"{(int)Math.Round((_muted ? 0f : _volume) * 100f)}%");
+    }
+
+    private void OnVolumeOptionsFlyoutOpening(object sender, object e)
+    {
+        ApplyMonochromeResources(LoudnessFlyoutSlider.Resources);
+        int pct = (int)Math.Round(Math.Clamp(_settings.LoudnessNormStrength, 0f, 1f) * 100f);
+        _suppressLoudnessFlyoutSlider = true;
+        LoudnessFlyoutSlider.Value = pct;
+        _suppressLoudnessFlyoutSlider = false;
+        LoudnessFlyoutHeader.Text = Loc.T("settings.loudness_norm");
+        LoudnessFlyoutValue.Text = $"{pct}%";
+        VolumeBoostFlyoutHint.Text = Loc.T("volume.boost_hint", (int)Math.Round((_muted ? 0f : _volume) * 100f));
+    }
+
+    private void OnLoudnessFlyoutSliderChanged(object sender, Microsoft.UI.Xaml.Controls.Primitives.RangeBaseValueChangedEventArgs e)
+    {
+        if (_suppressLoudnessFlyoutSlider) return;
+        float strength = Math.Clamp((float)(e.NewValue / 100.0), 0f, 1f);
+        _settings.LoudnessNormStrength = strength;
+        LoudnessFlyoutValue.Text = $"{(int)Math.Round(strength * 100f)}%";
+        _player?.SetLoudnessNormalization(strength);
+        SettingsStore.Save(_settings);
     }
 
     private void OnMuteClick(object sender, RoutedEventArgs e)
@@ -6005,6 +6109,97 @@ public sealed partial class MainWindow : Window
             }
         };
 
+        static string FormatDeviceChannelLabel(int channels) => channels switch
+        {
+            1 => "Mono (1 ch)",
+            2 => "Stereo (2 ch)",
+            6 => "5.1 (6 ch)",
+            8 => "7.1 (8 ch)",
+            > 0 => $"{channels} ch",
+            _ => "",
+        };
+
+        var audioDeviceIds = new List<string> { "" };
+        var audioDeviceCombo = new ComboBox
+        {
+            Header = Loc.T("settings.audio_device"),
+            HorizontalAlignment = HorizontalAlignment.Stretch,
+            Margin = new Thickness(0, 2, 0, 0),
+        };
+        IReadOnlyList<AudioOutputDeviceInfo> audioDevices = Array.Empty<AudioOutputDeviceInfo>();
+        try { audioDevices = AudioEngine.ListOutputDevices(); } catch { }
+        var defaultDev = audioDevices.FirstOrDefault(d => d.IsDefault);
+        string defaultDevLabel = Loc.T("settings.audio_device_default");
+        if (defaultDev is not null && defaultDev.Channels > 0)
+            defaultDevLabel = $"{defaultDevLabel} — {FormatDeviceChannelLabel(defaultDev.Channels)}";
+        audioDeviceCombo.Items.Add(defaultDevLabel);
+
+        int selectedAudioDevIdx = 0;
+        foreach (var dev in audioDevices)
+        {
+            audioDeviceIds.Add(dev.Id);
+            string chLabel = FormatDeviceChannelLabel(dev.Channels);
+            audioDeviceCombo.Items.Add(chLabel.Length > 0 ? $"{dev.Name} — {chLabel}" : dev.Name);
+            if (!string.IsNullOrEmpty(_settings.AudioOutputDeviceId) &&
+                string.Equals(dev.Id, _settings.AudioOutputDeviceId, StringComparison.OrdinalIgnoreCase))
+            {
+                selectedAudioDevIdx = audioDeviceIds.Count - 1;
+            }
+        }
+        audioDeviceCombo.SelectedIndex = selectedAudioDevIdx;
+        ApplyMonochromeResources(audioDeviceCombo.Resources);
+
+        float prevLoudness = Math.Clamp(_settings.LoudnessNormStrength, 0f, 1f);
+        string prevAudioDeviceId = _settings.AudioOutputDeviceId ?? "";
+        int initLoudPct = (int)Math.Round(prevLoudness * 100f);
+
+        var loudnessValueText = new TextBlock
+        {
+            Text = $"{initLoudPct}%",
+            FontSize = 12.5,
+            FontWeight = FontWeights.SemiBold,
+            Foreground = new SolidColorBrush(Color.FromArgb(0xFF, 0xF0, 0xF3, 0xF8)),
+            HorizontalAlignment = HorizontalAlignment.Right,
+            VerticalAlignment = VerticalAlignment.Center,
+        };
+        Typography.SetNumeralAlignment(loudnessValueText, FontNumeralAlignment.Tabular);
+
+        var loudnessHeaderRow = new Grid { ColumnSpacing = 12 };
+        loudnessHeaderRow.ColumnDefinitions.Add(new ColumnDefinition { Width = new GridLength(1, GridUnitType.Star) });
+        loudnessHeaderRow.ColumnDefinitions.Add(new ColumnDefinition { Width = GridLength.Auto });
+        var loudnessLabel = new TextBlock
+        {
+            Text = Loc.T("settings.loudness_norm"),
+            FontSize = 13,
+            Foreground = new SolidColorBrush(Color.FromArgb(0xFF, 0xEC, 0xEF, 0xF5)),
+            VerticalAlignment = VerticalAlignment.Center,
+        };
+        Grid.SetColumn(loudnessLabel, 0);
+        Grid.SetColumn(loudnessValueText, 1);
+        loudnessHeaderRow.Children.Add(loudnessLabel);
+        loudnessHeaderRow.Children.Add(loudnessValueText);
+
+        var loudnessSlider = new Slider
+        {
+            Minimum = 0,
+            Maximum = 100,
+            StepFrequency = 1,
+            Value = initLoudPct,
+            IsThumbToolTipEnabled = false,
+            Margin = new Thickness(0, -2, 0, -2),
+        };
+        ApplyMonochromeResources(loudnessSlider.Resources);
+        loudnessSlider.ValueChanged += (_, args) =>
+        {
+            float strength = Math.Clamp((float)(args.NewValue / 100.0), 0f, 1f);
+            loudnessValueText.Text = $"{(int)Math.Round(strength * 100f)}%";
+            _player?.SetLoudnessNormalization(strength);
+        };
+
+        var loudnessPanel = new StackPanel { Spacing = 2 };
+        loudnessPanel.Children.Add(loudnessHeaderRow);
+        loudnessPanel.Children.Add(loudnessSlider);
+
         var generalTab = new StackPanel { Spacing = 8, VerticalAlignment = VerticalAlignment.Top };
         generalTab.Children.Add(MakeToggleRow(Loc.T("settings.hw_decode"), hw));
         generalTab.Children.Add(MakeToggleRow(Loc.T("settings.checkerboard"), checker));
@@ -6012,9 +6207,19 @@ public sealed partial class MainWindow : Window
         generalTab.Children.Add(MakeToggleRow(Loc.T("settings.save_projectors"), saveProjectors));
         generalTab.Children.Add(MakeToggleRow(Loc.T("settings.check_updates"), checkUpdates));
         generalTab.Children.Add(MakeDivider());
+        generalTab.Children.Add(audioDeviceCombo);
+        generalTab.Children.Add(loudnessPanel);
+        generalTab.Children.Add(MakeDivider());
         generalTab.Children.Add(langCombo);
         generalTab.Children.Add(defaultAppsBtn);
         generalTab.Children.Add(note);
+
+        var generalTabScroll = new ScrollViewer
+        {
+            VerticalScrollBarVisibility = ScrollBarVisibility.Auto,
+            Padding = new Thickness(0, 0, 6, 0),
+            Content = generalTab,
+        };
 
         // ---- Tab 1: Interface ----
         var barStyleRadios = new RadioButtons
@@ -6205,8 +6410,8 @@ public sealed partial class MainWindow : Window
         aboutTab.Children.Add(logActionsRow);
         aboutTab.Children.Add(logStatusText);
 
-        var tabHost = new Grid { Height = 398 };
-        tabHost.Children.Add(generalTab);
+        var tabHost = new Grid { Height = 446 };
+        tabHost.Children.Add(generalTabScroll);
         tabHost.Children.Add(interfaceTab);
         tabHost.Children.Add(aboutTab);
 
@@ -6218,7 +6423,7 @@ public sealed partial class MainWindow : Window
 
         void SelectTab(int index)
         {
-            generalTab.Visibility = index == 0 ? Visibility.Visible : Visibility.Collapsed;
+            generalTabScroll.Visibility = index == 0 ? Visibility.Visible : Visibility.Collapsed;
             interfaceTab.Visibility = index == 1 ? Visibility.Visible : Visibility.Collapsed;
             aboutTab.Visibility = index == 2 ? Visibility.Visible : Visibility.Collapsed;
             ApplyTabButtonVisual(tabGeneral, index == 0);
@@ -6343,6 +6548,12 @@ public sealed partial class MainWindow : Window
             _settings.AutoApplyLut = autoLut.IsOn;
             _settings.CheckUpdatesOnStart = checkUpdates.IsOn;
             _settings.Language = nextLang;
+            float nextLoudness = Math.Clamp((float)(loudnessSlider.Value / 100.0), 0f, 1f);
+            string nextAudioDeviceId = audioDeviceCombo.SelectedIndex >= 0 && audioDeviceCombo.SelectedIndex < audioDeviceIds.Count
+                ? audioDeviceIds[audioDeviceCombo.SelectedIndex]
+                : "";
+            _settings.LoudnessNormStrength = nextLoudness;
+            _settings.AudioOutputDeviceId = nextAudioDeviceId;
             _settings.ShowStepButtons = btnStep.IsOn;
             _settings.ShowLoopButton = btnLoop.IsOn;
             _settings.ShowSpeedButton = btnSpeed.IsOn;
@@ -6370,9 +6581,15 @@ public sealed partial class MainWindow : Window
                 _settings.SavedProjectorDisplays.Clear();
             SettingsStore.Save(_settings);
 
+            _player?.SetLoudnessNormalization(nextLoudness);
+            if (!string.Equals(prevAudioDeviceId, nextAudioDeviceId, StringComparison.OrdinalIgnoreCase))
+            {
+                _player?.SetAudioOutputDevice(string.IsNullOrEmpty(nextAudioDeviceId) ? null : nextAudioDeviceId);
+            }
+
             DiagnosticsLog.Info(
                 "Settings",
-                $"Saved bar={nextStyle} hw={_hardwareDecode} checker={_checkerboard} autoLut={_settings.AutoApplyLut} saveProj={_settings.SaveProjectorsOnExit} upd={_settings.CheckUpdatesOnStart} lang={nextLang} btns={(_settings.ShowStepButtons ? 1 : 0)}{(_settings.ShowLoopButton ? 1 : 0)}{(_settings.ShowSpeedButton ? 1 : 0)}{(_settings.ShowMarkerButton ? 1 : 0)}{(_settings.ShowScreenshotButton ? 1 : 0)}{(_settings.ShowFullscreenButton ? 1 : 0)}");
+                $"Saved bar={nextStyle} hw={_hardwareDecode} checker={_checkerboard} autoLut={_settings.AutoApplyLut} saveProj={_settings.SaveProjectorsOnExit} upd={_settings.CheckUpdatesOnStart} lang={nextLang} loud={nextLoudness:0.00} audioDev={(string.IsNullOrEmpty(nextAudioDeviceId) ? "default" : nextAudioDeviceId)} btns={(_settings.ShowStepButtons ? 1 : 0)}{(_settings.ShowLoopButton ? 1 : 0)}{(_settings.ShowSpeedButton ? 1 : 0)}{(_settings.ShowMarkerButton ? 1 : 0)}{(_settings.ShowScreenshotButton ? 1 : 0)}{(_settings.ShowFullscreenButton ? 1 : 0)}");
 
             ApplyBarStyle(nextStyle);
             ApplyBottomBarButtonVisibility();
@@ -6390,6 +6607,10 @@ public sealed partial class MainWindow : Window
             {
                 SetActiveLut(null, isAuto: false, notify: true);
             }
+        }
+        else
+        {
+            _player?.SetLoudnessNormalization(prevLoudness);
         }
     }
 

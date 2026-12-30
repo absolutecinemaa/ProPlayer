@@ -96,6 +96,8 @@
   "subs.jump": "Zur Zeile springen",
   "subs.copied": "Text kopiert",
   "subs.saved": "Untertitel gespeichert",
+  "subtitles.open_file": "Untertiteldatei öffnen…",
+  "subtitles.open_file_short": "Datei…",
 
   "info.file": "Datei",
   "info.size": "Größe",
@@ -204,6 +206,10 @@
   "settings.logCopied": "Log in Zwischenablage kopiert",
   "settings.logCleared": "Log geleert",
   "settings.logEmpty": "Noch keine Einträge",
+  "settings.audio_device": "Audioausgabegerät",
+  "settings.audio_device_default": "Systemstandard",
+  "settings.loudness_norm": "Lautstärkenormalisierung",
+  "volume.boost_hint": "Lautstärke: {0}% (bis 300%)",
 
   "update.available_title": "Update verfügbar",
   "update.available_body": "ProPlayer {0} ist verfügbar (aktuell: {1}).",

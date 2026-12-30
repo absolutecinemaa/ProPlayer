@@ -15,11 +15,247 @@ public static partial class SubtitleStore
     [GeneratedRegex(@"<br\s*/?>", RegexOptions.IgnoreCase | RegexOptions.CultureInvariant)]
     private static partial Regex BrTagRegex();
 
-    [GeneratedRegex(@"</?[a-zA-Z][^>]*>", RegexOptions.CultureInvariant)]
+    [GeneratedRegex(@"</?[a-zA-Z][^>]*>|<\d+:\d{2}[^>]*>", RegexOptions.CultureInvariant)]
     private static partial Regex HtmlTagRegex();
+
+    [GeneratedRegex(@"\{[^}]*\}", RegexOptions.CultureInvariant)]
+    private static partial Regex AssOverrideRegex();
 
     [GeneratedRegex(@"^\s*(\d+):(\d{1,2}):(\d{1,2})[,.](\d{1,3})\s*-->\s*(\d+):(\d{1,2}):(\d{1,2})[,.](\d{1,3})(?:\s.*)?$", RegexOptions.CultureInvariant)]
     private static partial Regex TimeRangeRegex();
+
+    [GeneratedRegex(@"^\s*(?:(\d+):)?(\d{1,2}):(\d{1,2})[.,](\d{1,3})\s*-->\s*(?:(\d+):)?(\d{1,2}):(\d{1,2})[.,](\d{1,3})(?:\s.*)?$", RegexOptions.CultureInvariant)]
+    private static partial Regex VttTimeRangeRegex();
+
+    [GeneratedRegex(@"^\s*(\d+):(\d{1,2}):(\d{1,2})[.,](\d{1,3})\s*$", RegexOptions.CultureInvariant)]
+    private static partial Regex AssTimestampRegex();
+
+    /// <summary>
+    /// Loads subtitle events from an external file (<c>.srt</c>, <c>.vtt</c>, <c>.ass</c>, or <c>.ssa</c>)
+    /// sorted by <see cref="SubtitleEvent.StartUs"/>. Returns an empty list on failure; never throws.
+    /// </summary>
+    public static List<SubtitleEvent> LoadFromFile(string path)
+    {
+        if (string.IsNullOrWhiteSpace(path)) return new List<SubtitleEvent>();
+
+        string ext = Path.GetExtension(path).ToLowerInvariant();
+        return ext switch
+        {
+            ".vtt" => LoadVtt(path),
+            ".ass" or ".ssa" => LoadAss(path),
+            _ => LoadSrt(path),
+        };
+    }
+
+    private static List<SubtitleEvent> LoadVtt(string vttPath)
+    {
+        var result = new List<SubtitleEvent>();
+        try
+        {
+            if (!File.Exists(vttPath)) return result;
+
+            string content = File.ReadAllText(vttPath, Utf8NoBom);
+            if (content.Length > 0 && content[0] == '\uFEFF')
+                content = content[1..];
+
+            var lines = content.Replace("\r\n", "\n", StringComparison.Ordinal)
+                               .Replace('\r', '\n')
+                               .Split('\n');
+
+            int i = 0;
+            // Skip WEBVTT header block (if present).
+            while (i < lines.Length && string.IsNullOrWhiteSpace(lines[i])) i++;
+            if (i < lines.Length && lines[i].TrimStart().StartsWith("WEBVTT", StringComparison.OrdinalIgnoreCase))
+            {
+                i++;
+                while (i < lines.Length && !string.IsNullOrWhiteSpace(lines[i])) i++;
+            }
+
+            while (i < lines.Length)
+            {
+                while (i < lines.Length && string.IsNullOrWhiteSpace(lines[i])) i++;
+                if (i >= lines.Length) break;
+
+                string trimmed = lines[i].TrimStart();
+                if (trimmed.StartsWith("NOTE", StringComparison.OrdinalIgnoreCase) &&
+                    (trimmed.Length == 4 || char.IsWhiteSpace(trimmed[4])) ||
+                    trimmed.StartsWith("STYLE", StringComparison.OrdinalIgnoreCase) &&
+                    (trimmed.Length == 5 || char.IsWhiteSpace(trimmed[5])) ||
+                    trimmed.StartsWith("REGION", StringComparison.OrdinalIgnoreCase) &&
+                    (trimmed.Length == 6 || char.IsWhiteSpace(trimmed[6])))
+                {
+                    i++;
+                    while (i < lines.Length && !string.IsNullOrWhiteSpace(lines[i])) i++;
+                    continue;
+                }
+
+                int timeLineIdx = i;
+                if (!TryParseVttTimeRange(lines[timeLineIdx], out long startUs, out long endUs))
+                {
+                    if (i + 1 < lines.Length && TryParseVttTimeRange(lines[i + 1], out startUs, out endUs))
+                    {
+                        timeLineIdx = i + 1;
+                    }
+                    else
+                    {
+                        i++;
+                        continue;
+                    }
+                }
+
+                var textBuilder = new StringBuilder();
+                i = timeLineIdx + 1;
+                while (i < lines.Length && !string.IsNullOrWhiteSpace(lines[i]))
+                {
+                    if (textBuilder.Length > 0) textBuilder.Append('\n');
+                    textBuilder.Append(lines[i]);
+                    i++;
+                }
+
+                if (endUs < startUs) continue;
+
+                string text = CleanCueText(textBuilder.ToString());
+                if (text.Length == 0) continue;
+
+                result.Add(new SubtitleEvent(startUs, endUs, text));
+            }
+
+            SortEvents(result);
+        }
+        catch
+        {
+            return new List<SubtitleEvent>();
+        }
+
+        return result;
+    }
+
+    private static List<SubtitleEvent> LoadAss(string assPath)
+    {
+        var result = new List<SubtitleEvent>();
+        try
+        {
+            if (!File.Exists(assPath)) return result;
+
+            string content = File.ReadAllText(assPath, Utf8NoBom);
+            if (content.Length > 0 && content[0] == '\uFEFF')
+                content = content[1..];
+
+            var lines = content.Replace("\r\n", "\n", StringComparison.Ordinal)
+                               .Replace('\r', '\n')
+                               .Split('\n');
+
+            bool sawSection = false;
+            bool inEvents = false;
+            int startIdx = 1;
+            int endIdx = 2;
+            int textIdx = 9;
+
+            foreach (string rawLine in lines)
+            {
+                string line = rawLine.Trim();
+                if (line.Length == 0 || line[0] == ';') continue;
+
+                if (line[0] == '[' && line[^1] == ']')
+                {
+                    sawSection = true;
+                    inEvents = line.Equals("[Events]", StringComparison.OrdinalIgnoreCase);
+                    continue;
+                }
+
+                if (sawSection && !inEvents) continue;
+
+                if (line.StartsWith("Format:", StringComparison.OrdinalIgnoreCase))
+                {
+                    var cols = line[7..].Split(',');
+                    int sIdx = -1, eIdx = -1, tIdx = -1;
+                    for (int c = 0; c < cols.Length; c++)
+                    {
+                        string name = cols[c].Trim().ToLowerInvariant();
+                        if (name == "start") sIdx = c;
+                        else if (name == "end") eIdx = c;
+                        else if (name == "text") tIdx = c;
+                    }
+                    if (sIdx >= 0 && eIdx >= 0 && tIdx >= 0)
+                    {
+                        startIdx = sIdx;
+                        endIdx = eIdx;
+                        textIdx = tIdx;
+                    }
+                    continue;
+                }
+
+                if (!line.StartsWith("Dialogue:", StringComparison.OrdinalIgnoreCase))
+                    continue;
+
+                string payload = line[9..];
+                int maxIdx = Math.Max(textIdx, Math.Max(startIdx, endIdx));
+                var parts = payload.Split(',', maxIdx + 1);
+                if (parts.Length <= maxIdx) continue;
+
+                if (!TryParseAssTimestamp(parts[startIdx], out long startUs) ||
+                    !TryParseAssTimestamp(parts[endIdx], out long endUs) ||
+                    endUs < startUs)
+                    continue;
+
+                string text = CleanAssText(parts[textIdx]);
+                if (text.Length == 0) continue;
+
+                result.Add(new SubtitleEvent(startUs, endUs, text));
+            }
+
+            SortEvents(result);
+        }
+        catch
+        {
+            return new List<SubtitleEvent>();
+        }
+
+        return result;
+    }
+
+    private static void SortEvents(List<SubtitleEvent> events)
+    {
+        events.Sort(static (a, b) =>
+        {
+            int cmp = a.StartUs.CompareTo(b.StartUs);
+            return cmp != 0 ? cmp : a.EndUs.CompareTo(b.EndUs);
+        });
+    }
+
+    private static bool TryParseVttTimeRange(string line, out long startUs, out long endUs)
+    {
+        startUs = 0;
+        endUs = 0;
+        var m = VttTimeRangeRegex().Match(line);
+        if (!m.Success) return false;
+
+        string sh = m.Groups[1].Success ? m.Groups[1].Value : "0";
+        string eh = m.Groups[5].Success ? m.Groups[5].Value : "0";
+        startUs = ToMicroseconds(sh, m.Groups[2].Value, m.Groups[3].Value, m.Groups[4].Value);
+        endUs = ToMicroseconds(eh, m.Groups[6].Value, m.Groups[7].Value, m.Groups[8].Value);
+        return true;
+    }
+
+    private static bool TryParseAssTimestamp(string raw, out long us)
+    {
+        us = 0;
+        var m = AssTimestampRegex().Match(raw);
+        if (!m.Success) return false;
+
+        us = ToMicroseconds(m.Groups[1].Value, m.Groups[2].Value, m.Groups[3].Value, m.Groups[4].Value);
+        return true;
+    }
+
+    private static string CleanAssText(string raw)
+    {
+        if (raw.Length == 0) return "";
+        string text = AssOverrideRegex().Replace(raw, "");
+        text = text.Replace(@"\N", "\n", StringComparison.Ordinal)
+                   .Replace(@"\n", "\n", StringComparison.Ordinal)
+                   .Replace(@"\h", " ", StringComparison.Ordinal);
+        return text.Trim();
+    }
 
     /// <summary>
     /// Returns the sidecar SRT path for <paramref name="mediaPath"/>:

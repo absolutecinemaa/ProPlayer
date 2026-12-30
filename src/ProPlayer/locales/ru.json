@@ -96,6 +96,8 @@
   "subs.jump": "Перейти к фразе",
   "subs.copied": "Текст скопирован",
   "subs.saved": "Субтитры сохранены",
+  "subtitles.open_file": "Открыть файл субтитров…",
+  "subtitles.open_file_short": "Файл…",
 
   "info.file": "Файл",
   "info.size": "Размер",
@@ -204,6 +206,10 @@
   "settings.logCopied": "Лог скопирован в буфер",
   "settings.logCleared": "Лог очищен",
   "settings.logEmpty": "Записей пока нет",
+  "settings.audio_device": "Устройство вывода звука",
+  "settings.audio_device_default": "По умолчанию (системное)",
+  "settings.loudness_norm": "Выравнивание громкости",
+  "volume.boost_hint": "Громкость: {0}% (до 300%)",
 
   "update.available_title": "Доступно обновление",
   "update.available_body": "Доступна версия ProPlayer {0} (текущая: {1}).",

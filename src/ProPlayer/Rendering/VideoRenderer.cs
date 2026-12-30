@@ -928,11 +928,11 @@ public sealed class VideoRenderer : IDisposable
                 float dist = length(max(q, 0.0)) + min(max(q.x, q.y), 0.0) - radius;
 
                 // True Gaussian drop shadow: decays to <0.0001 well inside 96px viewport (zero rectangular clip on white)
-                float2 sRel = rel - float2(0.0, 10.0);
+                float2 sRel = rel - float2(0.0, 8.0);
                 float2 sq = abs(sRel) - (halfSize - 4.0) + radius;
                 float sDist = max(length(max(sq, 0.0)) + min(max(sq.x, sq.y), 0.0) - radius, 0.0);
-                float st = sDist / 26.0;
-                float shadowAlpha = exp(-st * st) * 0.42 * RectParams.y;
+                float st = sDist / 24.0;
+                float shadowAlpha = exp(-st * st) * 0.22 * RectParams.y;
 
                 // Match XAML's rounded-rect boundary 1:1 (no inset -> no dark 1px inner ring on white backgrounds)
                 float insideMask = 1.0 - smoothstep(-0.5, 0.5, dist);

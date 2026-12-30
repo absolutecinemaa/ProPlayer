@@ -64,15 +64,22 @@ public sealed class VideoPlayer : IDisposable
     private bool _seekPending;
     private double _seekTargetUs;
     private AudioSwitchRequest? _audioSwitchRequest;
+    private AudioDeviceSwitchRequest? _audioDeviceSwitchRequest;
     private SubtitleRequest? _subtitleRequest;
     private volatile bool _audioEof;
     private bool _pendingAudioInit;
+    private bool _needAudioAnchor;
+    private double _expectedAudioPtsUs = double.NaN;
     private int _audioReadErrors;
     private int _videoReadErrors;
 
+    private string? _audioDeviceId;
+    private volatile float _volume = 1f;
+    private volatile float _loudnessStrength;
     private AudioEngine? _audio;
     private float[] _audioScratch = Array.Empty<float>();
     private const int AudioScratchFrames = 4096;
+    private const double AudioDiscontinuityThresholdUs = 40_000.0;
 
     private volatile List<MediaStream> _streams = new();
     private volatile List<SubtitleEvent> _subtitles = new();
@@ -231,8 +238,9 @@ public sealed class VideoPlayer : IDisposable
         }
     }
 
-    public void Open(string path, bool hardwareDecode = true, bool slowSource = false, bool deferAudioInit = false)
+    public void Open(string path, bool hardwareDecode = true, bool slowSource = false, bool deferAudioInit = false, string? audioDeviceId = null)
     {
+        _audioDeviceId = audioDeviceId;
         _slowSource = slowSource;
         _maxQueuedFrames = slowSource ? SlowMaxQueuedFrames : DefaultMaxQueuedFrames;
         _audioTargetMs = slowSource ? SlowAudioTargetMs : DefaultAudioTargetMs;
@@ -327,6 +335,8 @@ public sealed class VideoPlayer : IDisposable
         SubtitleStreamIndex = -1;
         _subtitles = new List<SubtitleEvent>();
         _audioEof = false;
+        _needAudioAnchor = true;
+        _expectedAudioPtsUs = double.NaN;
         _audioReadErrors = 0;
         _videoReadErrors = 0;
         lock (_lock)
@@ -335,6 +345,7 @@ public sealed class VideoPlayer : IDisposable
             _seekPending = false;
             _seekTargetUs = 0;
             _audioSwitchRequest = null;
+            _audioDeviceSwitchRequest = null;
             _subtitleRequest = null;
         }
 
@@ -348,8 +359,10 @@ public sealed class VideoPlayer : IDisposable
         {
             try
             {
-                _audio = new AudioEngine();
+                _audio = new AudioEngine(_audioDeviceId);
                 _audio.SetPlaybackRate(_playbackRate);
+                _audio.SetVolume(_volume);
+                _audio.SetLoudnessNormalization(_loudnessStrength);
                 FfShim.ffp_set_audio_output(_h, _audio.SampleRate, _audio.Channels);
                 _audioScratch = new float[AudioScratchFrames * _audio.Channels];
                 PumpAudio();
@@ -405,8 +418,12 @@ public sealed class VideoPlayer : IDisposable
             _pendingAudioInit = false;
             try
             {
-                _audio = new AudioEngine();
+                _audio = new AudioEngine(_audioDeviceId);
                 _audio.SetPlaybackRate(_playbackRate);
+                _audio.SetVolume(_volume);
+                _audio.SetLoudnessNormalization(_loudnessStrength);
+                _needAudioAnchor = true;
+                _expectedAudioPtsUs = double.NaN;
                 FfShim.ffp_set_audio_output(_h, _audio.SampleRate, _audio.Channels);
                 _audioScratch = new float[AudioScratchFrames * _audio.Channels];
                 if (Info.AudioChannels == 0 || Info.AudioSampleRate == 0)
@@ -715,11 +732,105 @@ public sealed class VideoPlayer : IDisposable
         get { lock (_lock) return _frames.Count; }
     }
 
+    /// <summary>
+    /// Recreates the WASAPI output engine on the requested device (or default when null).
+    /// Safe to call from the UI thread while decoding is active.
+    /// </summary>
+    public void SetAudioOutputDevice(string? deviceId)
+    {
+        _audioDeviceId = deviceId;
+        if (_h == IntPtr.Zero || _audio is null) return;
+
+        AudioEngine newEngine;
+        try
+        {
+            newEngine = new AudioEngine(deviceId);
+            newEngine.SetPlaybackRate(_playbackRate);
+            newEngine.SetVolume(_volume);
+            newEngine.SetLoudnessNormalization(_loudnessStrength);
+        }
+        catch
+        {
+            return;
+        }
+
+        if (_thread is null)
+        {
+            AudioEngine? old;
+            lock (_audioStateLock)
+            {
+                lock (_lock)
+                {
+                    old = _audio;
+                    _audio = newEngine;
+                    _needAudioAnchor = true;
+                    _expectedAudioPtsUs = double.NaN;
+                }
+                FfShim.ffp_set_audio_output(_h, newEngine.SampleRate, newEngine.Channels);
+                _audioScratch = new float[AudioScratchFrames * newEngine.Channels];
+            }
+            old?.Dispose();
+            return;
+        }
+
+        var req = new AudioDeviceSwitchRequest(newEngine);
+        bool posted;
+        lock (_lock)
+        {
+            if (_audioDeviceSwitchRequest is not null)
+            {
+                posted = false;
+            }
+            else
+            {
+                _audioDeviceSwitchRequest = req;
+                Monitor.PulseAll(_lock);
+                posted = true;
+            }
+        }
+
+        if (!posted)
+        {
+            newEngine.Dispose();
+            req.Done.Dispose();
+            return;
+        }
+
+        if (req.Done.Wait(3000))
+        {
+            req.Done.Dispose();
+            return;
+        }
+
+        // Timed out: only dispose newEngine if the decode thread did not claim it yet.
+        bool removed = false;
+        lock (_lock)
+        {
+            if (ReferenceEquals(_audioDeviceSwitchRequest, req))
+            {
+                _audioDeviceSwitchRequest = null;
+                removed = true;
+            }
+        }
+        if (removed)
+        {
+            newEngine.Dispose();
+            req.Done.Dispose();
+        }
+    }
+
     private sealed class AudioSwitchRequest
     {
         public AudioSwitchRequest(int streamIndex) => StreamIndex = streamIndex;
         public int StreamIndex { get; }
         public bool Success;
+        public readonly ManualResetEventSlim Done = new(false);
+    }
+
+    private sealed class AudioDeviceSwitchRequest
+    {
+        public AudioDeviceSwitchRequest(AudioEngine newEngine) => NewEngine = newEngine;
+        public AudioEngine NewEngine { get; }
         public readonly ManualResetEventSlim Done = new(false);
     }
 
@@ -737,6 +848,7 @@ public sealed class VideoPlayer : IDisposable
         while (!_stop)
         {
             AudioSwitchRequest? audioReq;
+            AudioDeviceSwitchRequest? deviceReq;
             SubtitleRequest? subReq;
             long seek;
             int seekGen;
@@ -745,6 +857,8 @@ public sealed class VideoPlayer : IDisposable
             {
                 audioReq = _audioSwitchRequest;
                 _audioSwitchRequest = null;
+                deviceReq = _audioDeviceSwitchRequest;
+                _audioDeviceSwitchRequest = null;
                 subReq = _subtitleRequest;
                 _subtitleRequest = null;
                 seek = _seekRequest;
@@ -753,6 +867,7 @@ public sealed class VideoPlayer : IDisposable
                 targetUs = _seekTargetUs;
             }
 
+            if (deviceReq is not null) ProcessAudioDeviceSwitch(deviceReq);
             if (audioReq is not null) ProcessAudioSwitch(audioReq);
             if (subReq is not null) ProcessSubtitle(subReq);
 
@@ -801,12 +916,12 @@ public sealed class VideoPlayer : IDisposable
             int curLoopIndex;
             lock (_lock)
             {
-                while (!_stop && _seekRequest < 0 && _audioSwitchRequest is null && _subtitleRequest is null
+                while (!_stop && _seekRequest < 0 && _audioSwitchRequest is null && _audioDeviceSwitchRequest is null && _subtitleRequest is null
                        && _frames.Count >= _maxQueuedFrames)
                 {
                     Monitor.Wait(_lock, 20);
                 }
-                if (_stop || _seekRequest >= 0 || _audioSwitchRequest is not null || _subtitleRequest is not null)
+                if (_stop || _seekRequest >= 0 || _audioSwitchRequest is not null || _audioDeviceSwitchRequest is not null || _subtitleRequest is not null)
                     continue;
                 curGen = _seekGen;
                 curLoopIndex = _decodeLoopIndex;
@@ -876,7 +991,7 @@ public sealed class VideoPlayer : IDisposable
     {
         lock (_lock)
         {
-            if (!_stop && _seekRequest < 0 && _audioSwitchRequest is null && _subtitleRequest is null)
+            if (!_stop && _seekRequest < 0 && _audioSwitchRequest is null && _audioDeviceSwitchRequest is null && _subtitleRequest is null)
                 Monitor.Wait(_lock, ms);
         }
     }
@@ -890,6 +1005,8 @@ public sealed class VideoPlayer : IDisposable
         _audioEagainWhileFull = 0;
         _audioReadErrors = 0;
         _videoReadErrors = 0;
+        _needAudioAnchor = true;
+        _expectedAudioPtsUs = double.NaN;
 
         if (sr >= 0 && _hasVideo)
         {
@@ -908,8 +1025,8 @@ public sealed class VideoPlayer : IDisposable
                 int rr = FfShim.ffp_next_frame(_h, out var nf);
                 if (rr == AvErrorEagain)
                 {
-                    // Drain audio packets interleaved before the target video frame.
-                    PumpAudio();
+                    // Demux burst cap reached; retry to continue past interleaved packets
+                    // without playing audio before the target video frame is ready.
                     if (++eagainCount < 16)
                     {
                         guard--;
@@ -980,7 +1097,9 @@ public sealed class VideoPlayer : IDisposable
             _audio?.Seek(targetUs);
         }
 
-        // Refill audio right away (no-op for video-only files).
+        // Refill audio right away (and anchor clock to its actual decoded PTS).
+        _needAudioAnchor = true;
+        _expectedAudioPtsUs = double.NaN;
         PumpAudio();
 
         lock (_lock)
@@ -990,6 +1109,47 @@ public sealed class VideoPlayer : IDisposable
                 _seekPending = false;
                 Monitor.PulseAll(_lock);
             }
+        }
+    }
+
+    private void ProcessAudioDeviceSwitch(AudioDeviceSwitchRequest req)
+    {
+        AudioEngine? oldAudio = null;
+        try
+        {
+            if (_h == IntPtr.Zero)
+            {
+                req.NewEngine.Dispose();
+                return;
+            }
+
+            double curUs = PositionUs;
+            bool wasPlaying;
+            lock (_audioStateLock)
+            {
+                lock (_lock)
+                {
+                    wasPlaying = _playing && !_buffering;
+                    oldAudio = _audio;
+                    _audio = req.NewEngine;
+                    _needAudioAnchor = true;
+                    _expectedAudioPtsUs = double.NaN;
+                }
+
+                FfShim.ffp_set_audio_output(_h, req.NewEngine.SampleRate, req.NewEngine.Channels);
+                _audioScratch = new float[AudioScratchFrames * req.NewEngine.Channels];
+                req.NewEngine.Seek(curUs);
+                if (wasPlaying)
+                    req.NewEngine.Play(curUs);
+            }
+        }
+        catch
+        {
+        }
+        finally
+        {
+            oldAudio?.Dispose();
+            req.Done.Set();
         }
     }
 
@@ -1008,6 +1168,8 @@ public sealed class VideoPlayer : IDisposable
                     FfShim.ffp_set_audio_output(_h, _audio.SampleRate, _audio.Channels);
                     _audioScratch = new float[AudioScratchFrames * _audio.Channels];
                     _audio.Reset();      // flush old-stream samples, keep the clock continuous
+                    _needAudioAnchor = true;
+                    _expectedAudioPtsUs = double.NaN;
                     _audioEof = false;
                     AudioStreamIndex = req.StreamIndex;
 
@@ -1017,6 +1179,7 @@ public sealed class VideoPlayer : IDisposable
                         stream?.Codec ?? "",
                         stream is { Channels: > 0 } ? stream.Channels : _audio.Channels,
                         stream is { SampleRate: > 0 } ? stream.SampleRate : _audio.SampleRate);
+                    PumpAudio();
                     ok = true;
                 }
             }
@@ -1220,8 +1383,44 @@ public sealed class VideoPlayer : IDisposable
 
             if (got > 0)
             {
+                bool wrappedAudioOnly = justLooped;
                 justLooped = false;
                 _audioReadErrors = 0;
+
+                long audioPtsUs = FfShim.ffp_last_audio_pts_us(_h);
+                if (!wrappedAudioOnly && audioPtsUs != -1 && audioPtsUs != long.MinValue && _audio.SampleRate > 0)
+                {
+                    double loopOffsetUs;
+                    lock (_lock)
+                        loopOffsetUs = _hasVideo ? _decodeLoopStartRawUs : 0.0;
+
+                    double relPtsUs = (audioPtsUs - _startPtsUs) + loopOffsetUs;
+                    double chunkDurUs = got * 1_000_000.0 / _audio.SampleRate;
+
+                    if (_needAudioAnchor)
+                    {
+                        _audio.AnchorToPts(relPtsUs);
+                        _needAudioAnchor = false;
+                        _expectedAudioPtsUs = relPtsUs + chunkDurUs;
+                    }
+                    else if (!double.IsNaN(_expectedAudioPtsUs))
+                    {
+                        double driftUs = relPtsUs - _expectedAudioPtsUs;
+                        if (Math.Abs(driftUs) > AudioDiscontinuityThresholdUs)
+                            _audio.AnchorToPts(relPtsUs);
+                        _expectedAudioPtsUs = relPtsUs + chunkDurUs;
+                    }
+                    else
+                    {
+                        _expectedAudioPtsUs = relPtsUs + chunkDurUs;
+                    }
+                }
+                else if (wrappedAudioOnly)
+                {
+                    // Seamless audio-only loop: let the modulo clock continue uninterrupted.
+                    _expectedAudioPtsUs = double.NaN;
+                }
+
                 _audio.Add(_audioScratch, got);
             }
             else if (got == 0)
@@ -1316,6 +1515,7 @@ public sealed class VideoPlayer : IDisposable
             _lastDecodedDurUs = 0;
             _videoEof = false;
             _audioEof = false;
+            _expectedAudioPtsUs = double.NaN;
             _audioReadErrors = 0;
             _audioEagainWhileFull = 0;
             Monitor.PulseAll(_lock);
@@ -1576,8 +1776,19 @@ public sealed class VideoPlayer : IDisposable
 
     public void SetVolume(float volume)
     {
-        _audio?.SetVolume(volume);
+        float clamped = float.IsFinite(volume) ? Math.Clamp(volume, 0f, 3f) : 0f;
+        _volume = clamped;
+        _audio?.SetVolume(clamped);
     }
+
+    public void SetLoudnessNormalization(float strength)
+    {
+        float clamped = float.IsFinite(strength) ? Math.Clamp(strength, 0f, 1f) : 0f;
+        _loudnessStrength = clamped;
+        _audio?.SetLoudnessNormalization(clamped);
+    }
+
+    public float LoudnessNormalizationStrength => _loudnessStrength;
 
     public void Dispose()
     {
@@ -1600,6 +1811,12 @@ public sealed class VideoPlayer : IDisposable
                 _audioSwitchRequest = null;
                 a.Success = false;
                 a.Done.Set();
+            }
+            if (_audioDeviceSwitchRequest is { } d)
+            {
+                _audioDeviceSwitchRequest = null;
+                d.NewEngine.Dispose();
+                d.Done.Set();
             }
             if (_subtitleRequest is { } s)
             {
