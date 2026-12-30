@@ -1,6 +1,7 @@
 using System.IO;
 using System.Runtime.InteropServices;
 using System.Runtime.InteropServices.WindowsRuntime;
+using Microsoft.UI.Dispatching;
 using Microsoft.UI.Input;
 using Microsoft.UI.Xaml;
 using Microsoft.UI.Xaml.Controls;
@@ -58,6 +59,10 @@ public sealed partial class AudioWaveformView : UserControl
     private double _targetWindowSeconds = DefaultWindowSeconds;
     private double _lastRenderedPos = double.NaN;
     private bool _dirty = true;
+    private double _revealProgress = 1.0;
+    private bool _revealPending = true;
+    private const double RevealDurationSec = 0.44;
+    private DispatcherQueueTimer? _resizeTimer;
 
     private readonly record struct WaveformMarker(double TimeSeconds, byte R, byte G, byte B);
     private WaveformMarker[] _markers = Array.Empty<WaveformMarker>();
@@ -133,6 +138,11 @@ public sealed partial class AudioWaveformView : UserControl
         _validCount = Math.Clamp(validCount, 0, peaks.Length);
         _peaksPerSecond = peaksPerSecond;
         _durationSeconds = SanitizeNonNegative(durationSeconds);
+        if (_revealPending && _validCount > 0)
+        {
+            _revealPending = false;
+            _revealProgress = 0.0;
+        }
         _dirty = true;
         UpdateCursor();
         Render();
@@ -209,16 +219,29 @@ public sealed partial class AudioWaveformView : UserControl
         _targetWindowSeconds = Math.Clamp(_targetWindowSeconds * factor, MinWindowSeconds, MaxWindowSeconds);
     }
 
-    /// <summary>Advances the animated zoom interpolation and re-renders while moving.</summary>
+    /// <summary>Advances the animated zoom &amp; center-reveal interpolation and re-renders while moving.</summary>
     public bool TickAnimation(double dtSeconds)
     {
+        double dt = double.IsFinite(dtSeconds) ? Math.Clamp(dtSeconds, 0.001, 0.05) : 0.016;
+        bool moved = false;
+
+        if (!_revealPending && _revealProgress < 1.0)
+        {
+            _revealProgress = Math.Min(1.0, _revealProgress + dt / RevealDurationSec);
+            moved = true;
+        }
+
         if (Math.Abs(_targetWindowSeconds - _windowSeconds) > 0.005)
         {
-            double dt = double.IsFinite(dtSeconds) ? Math.Clamp(dtSeconds, 0.001, 0.05) : 0.016;
             double alpha = 1.0 - Math.Exp(-15.0 * dt);
             _windowSeconds += (_targetWindowSeconds - _windowSeconds) * alpha;
             if (Math.Abs(_targetWindowSeconds - _windowSeconds) < 0.01)
                 _windowSeconds = _targetWindowSeconds;
+            moved = true;
+        }
+
+        if (moved)
+        {
             _dirty = true;
             Render();
             return true;
@@ -245,6 +268,8 @@ public sealed partial class AudioWaveformView : UserControl
         _scrubSeconds = 0.0;
         _targetWindowSeconds = _windowSeconds;
         _lastRenderedPos = double.NaN;
+        _revealProgress = 0.0;
+        _revealPending = true;
         _dirty = true;
         UpdateCursor();
         Render();
@@ -262,6 +287,7 @@ public sealed partial class AudioWaveformView : UserControl
 
     private void OnRootUnloaded(object sender, RoutedEventArgs e)
     {
+        _resizeTimer?.Stop();
         HookXamlRoot(null);
         _pixelStream?.Dispose();
         _pixelStream = null;
@@ -270,9 +296,38 @@ public sealed partial class AudioWaveformView : UserControl
     private void OnRootSizeChanged(object sender, SizeChangedEventArgs e)
     {
         HookXamlRoot(RootGrid.XamlRoot);
-        RecreateBitmap();
-        _dirty = true;
-        Render();
+        if (_bitmap is null)
+        {
+            RecreateBitmap();
+            _dirty = true;
+            Render();
+            return;
+        }
+
+        // Debounce WriteableBitmap reallocations while the user drags a window border so the UI thread stays silky smooth.
+        if (_resizeTimer is null && DispatcherQueue is not null)
+        {
+            _resizeTimer = DispatcherQueue.CreateTimer();
+            _resizeTimer.Interval = TimeSpan.FromMilliseconds(65);
+            _resizeTimer.IsRepeating = false;
+            _resizeTimer.Tick += (_, _) =>
+            {
+                RecreateBitmap();
+                _dirty = true;
+                Render();
+            };
+        }
+        if (_resizeTimer is not null)
+        {
+            _resizeTimer.Stop();
+            _resizeTimer.Start();
+        }
+        else
+        {
+            RecreateBitmap();
+            _dirty = true;
+            Render();
+        }
     }
 
     private void HookXamlRoot(XamlRoot? xamlRoot)
@@ -614,6 +669,25 @@ public sealed partial class AudioWaveformView : UserControl
             }
 
             float clampedPeak = float.IsFinite(peak) ? Math.Clamp(peak, 0f, 1f) : 0f;
+            if (_revealProgress < 0.999)
+            {
+                double t = 1.0 - Math.Pow(1.0 - Math.Clamp(_revealProgress, 0.0, 1.0), 3.0);
+                double halfRevealPx = (w * 0.5) * t;
+                double distPx = Math.Abs((x0 + x1) * 0.5 - centerX);
+                double edgeW = Math.Max(24.0, w * 0.14);
+                double rf = Math.Clamp((halfRevealPx - distPx + edgeW) / edgeW, 0.0, 1.0);
+                rf = rf * rf * (3.0 - 2.0 * rf);
+                if (rf <= 0.005)
+                {
+                    int bx0 = x0 < 0 ? 0 : x0;
+                    int bx1 = x0 + stride;
+                    if (bx1 > w) bx1 = w;
+                    for (int x = bx0; x < bx1; x++)
+                        pixels32[baseRow + x] = baselineLut[x];
+                    continue;
+                }
+                clampedPeak *= (float)rf;
+            }
             int barH = (int)Math.Round(clampedPeak * maxBarH);
             if (barH < minBarH) barH = minBarH;
             if (barH > h) barH = h;

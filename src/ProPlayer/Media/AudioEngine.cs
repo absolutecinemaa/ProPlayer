@@ -18,8 +18,10 @@ public sealed class AudioEngine : IDisposable
     private static readonly Guid KsDataFormatSubtypeIeeeFloat = new("00000003-0000-0010-8000-00aa00389b71");
     private static readonly Guid KsDataFormatSubtypePcm = new("00000001-0000-0010-8000-00aa00389b71");
 
-    private const int PreferredLatencyMs = 30;
-    private const int FallbackLatencyMs = 60;
+    // 70 ms shared-mode WASAPI buffer prevents dropouts during Win32 window resize/drag
+    // while real-time volume/pause/mute in TrackedWaveProvider stay responsive.
+    private const int PreferredLatencyMs = 70;
+    private const int FallbackLatencyMs = 110;
     private const float LimiterThreshold = 0.88f; // -1.1 dBFS
     private const float LimiterHeadroom = 1.0f - LimiterThreshold;
 
@@ -99,6 +101,35 @@ public sealed class AudioEngine : IDisposable
         {
         }
         return result;
+    }
+
+    /// <summary>
+    /// Creates an <see cref="AudioEngine"/> on a clean MTA thread with no UI SynchronizationContext,
+    /// isolating WASAPI from UI STA modal resize/drag loops so audio never stutters when resizing windows.
+    /// </summary>
+    public static AudioEngine CreateOnMta(string? deviceId = null)
+    {
+        if (Thread.CurrentThread.GetApartmentState() == ApartmentState.MTA && SynchronizationContext.Current is null)
+            return new AudioEngine(deviceId);
+
+        AudioEngine? result = null;
+        Exception? error = null;
+        var t = new Thread(() =>
+        {
+            SynchronizationContext.SetSynchronizationContext(null);
+            try { result = new AudioEngine(deviceId); }
+            catch (Exception ex) { error = ex; }
+        })
+        {
+            IsBackground = true,
+            Name = "ProPlayer.AudioInit",
+        };
+        t.SetApartmentState(ApartmentState.MTA);
+        t.Start();
+        t.Join();
+
+        if (error is not null) throw error;
+        return result!;
     }
 
     public AudioEngine(string? deviceId = null)

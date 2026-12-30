@@ -359,7 +359,7 @@ public sealed class VideoPlayer : IDisposable
         {
             try
             {
-                _audio = new AudioEngine(_audioDeviceId);
+                _audio = AudioEngine.CreateOnMta(_audioDeviceId);
                 _audio.SetPlaybackRate(_playbackRate);
                 _audio.SetVolume(_volume);
                 _audio.SetLoudnessNormalization(_loudnessStrength);
@@ -418,7 +418,7 @@ public sealed class VideoPlayer : IDisposable
             _pendingAudioInit = false;
             try
             {
-                _audio = new AudioEngine(_audioDeviceId);
+                _audio = AudioEngine.CreateOnMta(_audioDeviceId);
                 _audio.SetPlaybackRate(_playbackRate);
                 _audio.SetVolume(_volume);
                 _audio.SetLoudnessNormalization(_loudnessStrength);

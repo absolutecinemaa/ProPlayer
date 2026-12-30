@@ -1458,9 +1458,6 @@ public sealed partial class MainWindow : Window
         if (!_closing)
         {
             Activate();
-            var hwnd = WinRT.Interop.WindowNative.GetWindowHandle(this);
-            SystemBackdrop = null;
-            SystemBackdrop = new FrostedAcrylicBackdrop(hwnd);
         }
     }
 
@@ -1755,6 +1752,8 @@ public sealed partial class MainWindow : Window
         try
         {
             bool hardwareDecode = _hardwareDecode;
+            float initialVol = _muted ? 0f : _volume;
+            float initialLoudness = _settings.LoudnessNormStrength;
             string? audioDeviceId = string.IsNullOrWhiteSpace(_settings.AudioOutputDeviceId)
                 ? null
                 : _settings.AudioOutputDeviceId;
@@ -1763,12 +1762,17 @@ public sealed partial class MainWindow : Window
                 var p = new VideoPlayer();
                 try
                 {
-                    p.Open(path, hardwareDecode, profile.IsSlow, deferAudioInit: true, audioDeviceId: audioDeviceId);
+                    p.SetVolume(initialVol);
+                    p.SetLoudnessNormalization(initialLoudness);
+                    // Initialize WASAPI on a clean MTA thread right inside the background open
+                    // so the UI STA thread never blocks on audio device init and window resize never stutters audio.
+                    p.Open(path, hardwareDecode, profile.IsSlow, deferAudioInit: false, audioDeviceId: audioDeviceId);
                     long sz = 0;
                     try { sz = new System.IO.FileInfo(path).Length; } catch { }
                     var mk = MarkerStore.Load(path);
                     var sidecarSubs = SubtitleStore.LoadSrt(SubtitleStore.GetSidecarPath(path));
-                    return (Player: p, Size: sz, Markers: mk, SidecarSubtitles: sidecarSubs);
+                    byte[]? coverBytes = !p.Info.HasVideo ? FfShim.ReadAttachedPic(path) : null;
+                    return (Player: p, Size: sz, Markers: mk, SidecarSubtitles: sidecarSubs, CoverBytes: coverBytes);
                 }
                 catch
                 {
@@ -1797,7 +1801,9 @@ public sealed partial class MainWindow : Window
             player.LoopEnabled = _loopEnabled;
             player.SetVolume(_muted ? 0f : _volume);
             player.SetLoudnessNormalization(_settings.LoudnessNormStrength);
-            player.InitializeAudioAndStart();
+            player.InitializeAudioAndStart(); // no-op when already started on MTA thread
+            bool hasAudioCover = opened.CoverBytes is { Length: >= 16 };
+            int audioTargetH = hasAudioCover ? 560 : 390;
             _currentSourceProfile = profile;
             _currentSize = opened.Size;
             _markers = opened.Markers;
@@ -1848,12 +1854,14 @@ public sealed partial class MainWindow : Window
             _lastSeekGen = player.SeekGeneration;
 
             var info = player.Info;
+            bool windowSized = false;
             if (_pendingInitialActivate)
             {
                 if (info.HasVideo)
                     ApplyWindowSize((double)info.DisplayWidth / Math.Max(1, info.DisplayHeight));
                 else
-                    ApplyAudioWindowBounds(780, 390);
+                    ApplyAudioWindowBounds(780, audioTargetH);
+                windowSized = true;
                 CompleteInitialActivate();
                 if (info.HasVideo && !Root.IsLoaded) await _rootLoadedTcs.Task;
                 if (ct.IsCancellationRequested || _closing) return;
@@ -1921,13 +1929,14 @@ public sealed partial class MainWindow : Window
                 {
                     SetupThumbnailer(path, info.Width, info.Height);
                 }
-                ApplyWindowSize((double)info.DisplayWidth / Math.Max(1, info.DisplayHeight));
+                if (!windowSized)
+                    ApplyWindowSize((double)info.DisplayWidth / Math.Max(1, info.DisplayHeight));
                 SyncTimelineMarkers();
                 RestoreSavedProjectorsIfNeeded();
                 if (_videoWaveformEnabled && info.AudioStreams > 0)
                 {
                     VideoWaveformBox.Visibility = Visibility.Visible;
-                    StartWaveformBuilder(path, durSec, profile.IsSlow);
+                    StartWaveformBuilderDeferred(path, durSec, profile.IsSlow, cts.Token);
                     UpdateSubtitleShift(animate: false);
                 }
                 else
@@ -1947,12 +1956,15 @@ public sealed partial class MainWindow : Window
                 _thumbCache.Clear();
                 ThumbImage.Source = null;
                 _thumbWantedUs = -1;
-                ApplyAudioWindowBounds(780, 390);
-                _ = LoadAudioCoverArtAsync(path, cts.Token);
+                if (!windowSized)
+                    ApplyAudioWindowBounds(780, audioTargetH);
+                if (hasAudioCover)
+                    _ = LoadAudioCoverArtAsync(path, opened.CoverBytes, cts.Token);
                 SyncTimelineMarkers();
                 SubtitlesButton.Visibility = Visibility.Collapsed;
 
-                StartWaveformBuilder(path, durSec, profile.IsSlow);
+                // Start playback first; build waveform 220 ms later and animate it out from the center playhead.
+                StartWaveformBuilderDeferred(path, durSec, profile.IsSlow, cts.Token);
             }
 
             ApplyBottomBarButtonVisibility();
@@ -7723,6 +7735,27 @@ public sealed partial class MainWindow : Window
         UpdateSubtitleShift(animate: true);
     }
 
+    private void StartWaveformBuilderDeferred(string path, double fallbackDurSec, bool isSlow, CancellationToken ct)
+    {
+        DisposeWaveformBuilder();
+        _ = StartWaveformBuilderAfterDelayAsync(path, fallbackDurSec, isSlow, ct);
+    }
+
+    private async Task StartWaveformBuilderAfterDelayAsync(string path, double fallbackDurSec, bool isSlow, CancellationToken ct)
+    {
+        try
+        {
+            await Task.Delay(220, ct);
+        }
+        catch (OperationCanceledException)
+        {
+            return;
+        }
+        if (_closing || ct.IsCancellationRequested || !string.Equals(_currentPath, path, StringComparison.OrdinalIgnoreCase))
+            return;
+        StartWaveformBuilder(path, fallbackDurSec, isSlow);
+    }
+
     private void StartWaveformBuilder(string path, double fallbackDurSec, bool isSlow)
     {
         DisposeWaveformBuilder();
@@ -7842,11 +7875,11 @@ public sealed partial class MainWindow : Window
         WaveformView.HighContrast = false;
     }
 
-    private async Task LoadAudioCoverArtAsync(string path, CancellationToken ct)
+    private async Task LoadAudioCoverArtAsync(string path, byte[]? preloadedBytes, CancellationToken ct)
     {
         try
         {
-            byte[]? coverBytes = await Task.Run(() => FfShim.ReadAttachedPic(path), ct);
+            byte[]? coverBytes = preloadedBytes ?? await Task.Run(() => FfShim.ReadAttachedPic(path), ct);
             if (ct.IsCancellationRequested || coverBytes is null || coverBytes.Length < 16)
                 return;
             if (!string.Equals(_currentPath, path, StringComparison.OrdinalIgnoreCase) || AudioPlaceholder.Visibility != Visibility.Visible)
@@ -7899,9 +7932,6 @@ public sealed partial class MainWindow : Window
             AudioCoverBlurBg.Visibility = Visibility.Visible;
             AudioCoverBackdropScrim.Visibility = Visibility.Visible;
             WaveformView.HighContrast = true;
-
-            if (!_fullscreen && AppWindow.Presenter is OverlappedPresenter op && op.State == OverlappedPresenterState.Restored)
-                ApplyAudioWindowBounds(780, 560);
         }
         catch
         {
