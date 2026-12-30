@@ -5127,11 +5127,30 @@ public sealed partial class MainWindow : Window
                 saved = await ScreenshotService.SavePngAsync(grabbed, w, h, path);
             }
 
+            if (saved is not null)
+                await CopyImageFileToClipboardAsync(saved);
+
             ShowToast(saved is null ? Loc.T("toast.screenshot_failed") : Loc.T("toast.screenshot_saved", saved));
         }
         catch (Exception ex)
         {
             ShowToast(Loc.T("toast.screenshot_error", ex.Message));
+        }
+    }
+
+    private static async Task CopyImageFileToClipboardAsync(string filePath)
+    {
+        try
+        {
+            var file = await StorageFile.GetFileFromPathAsync(filePath);
+            var dp = new DataPackage { RequestedOperation = DataPackageOperation.Copy };
+            dp.SetBitmap(Windows.Storage.Streams.RandomAccessStreamReference.CreateFromFile(file));
+            Clipboard.SetContent(dp);
+            Clipboard.Flush();
+        }
+        catch
+        {
+            // Clipboard may be locked by another process; file is already saved.
         }
     }
 
@@ -6828,7 +6847,16 @@ public sealed partial class MainWindow : Window
             op.Restore();
 
         Activate();
-        SetForegroundWindow(WinRT.Interop.WindowNative.GetWindowHandle(this));
+        var wakeHwnd = WinRT.Interop.WindowNative.GetWindowHandle(this);
+        SetForegroundWindow(wakeHwnd);
+
+        // Re-bind FrostedAcrylicBackdrop after AppWindow.Hide/Show so Windows 10 DWM never falls back to solid black on alpha media.
+        if (_hasAcrylicBackdrop)
+        {
+            Root.Background = TransparentBrush;
+            SystemBackdrop = null;
+            SystemBackdrop = new FrostedAcrylicBackdrop(wakeHwnd);
+        }
 
         if (hasFile)
             OpenFile(path!);

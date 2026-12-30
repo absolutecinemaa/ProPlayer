@@ -55,6 +55,18 @@ internal sealed class FrostedAcrylicBackdrop : SystemBackdrop
         }
     }
 
+    protected override void OnDefaultSystemBackdropConfigurationChanged(
+        ICompositionSupportsSystemBackdrop target, XamlRoot xamlRoot)
+    {
+        // Keep desktop acrylic permanently active (never fall back to opaque black on focus/state changes).
+        if (_config is not null && _controller is not null)
+        {
+            _config.IsInputActive = true;
+            _config.Theme = SystemBackdropTheme.Dark;
+            _controller.SetSystemBackdropConfiguration(_config);
+        }
+    }
+
     protected override void OnTargetDisconnected(ICompositionSupportsSystemBackdrop disconnectedTarget)
     {
         base.OnTargetDisconnected(disconnectedTarget);
