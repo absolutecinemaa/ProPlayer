@@ -2909,6 +2909,9 @@ public sealed partial class MainWindow : Window
     private void OnMarkerNoteInputKeyDown(object sender, KeyRoutedEventArgs e)
     {
         if (e.Key != VirtualKey.Enter) return;
+        bool shift = InputKeyboardSource.GetKeyStateForCurrentThread(VirtualKey.Shift)
+            .HasFlag(Windows.UI.Core.CoreVirtualKeyStates.Down);
+        if (shift) return;
         e.Handled = true;
         CommitDrawerMarker();
     }
@@ -3581,19 +3584,25 @@ public sealed partial class MainWindow : Window
                     FontSize = 12,
                     CornerRadius = new CornerRadius(8),
                     Padding = new Thickness(8, 5, 8, 5),
-                    MinHeight = 28,
-                    AcceptsReturn = false,
-                    TextWrapping = TextWrapping.NoWrap,
+                    MinHeight = 30,
+                    MaxHeight = 136,
+                    AcceptsReturn = true,
+                    TextWrapping = TextWrapping.Wrap,
+                    IsSpellCheckEnabled = false,
                     Background = new SolidColorBrush(Color.FromArgb(0x20, 0xFF, 0xFF, 0xFF)),
                     BorderBrush = new SolidColorBrush(Color.FromArgb(0x28, 0xFF, 0xFF, 0xFF)),
                     Foreground = playerTextBrush,
                     Margin = new Thickness(4, 0, 2, 0),
                 };
+                ScrollViewer.SetVerticalScrollBarVisibility(editBox, ScrollBarVisibility.Auto);
                 ApplyMonochromeResources(editBox.Resources);
-                editBox.KeyDown += (_, ke) =>
+                editBox.PreviewKeyDown += (_, ke) =>
                 {
                     if (ke.Key == VirtualKey.Enter)
                     {
+                        bool shift = InputKeyboardSource.GetKeyStateForCurrentThread(VirtualKey.Shift)
+                            .HasFlag(Windows.UI.Core.CoreVirtualKeyStates.Down);
+                        if (shift) return;
                         ke.Handled = true;
                         SaveMarkerNote(m, editBox.Text);
                     }
