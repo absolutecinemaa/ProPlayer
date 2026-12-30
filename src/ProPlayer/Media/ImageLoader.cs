@@ -33,11 +33,20 @@ public static class ImageLoader
         ".erf", ".mrw", ".dcr", ".kdc", ".x3f",
     };
 
+    /// <summary>Cinema / post-production still formats decoded directly via FFmpeg (DaVinci Resolve stills, VFX stills).</summary>
+    private static readonly string[] FfmpegDirectExtensions =
+    {
+        ".dpx", ".exr", ".cin", ".tga", ".jp2", ".j2k", ".hdr", ".sgi",
+        ".ppm", ".pgm", ".pbm", ".pnm", ".pam",
+    };
+
     /// <summary>File extensions treated as images by <see cref="IsImage"/> and <see cref="ListSiblingImages"/>.</summary>
     public static readonly string[] ImageExtensions =
     {
         ".jpg", ".jpeg", ".png", ".bmp", ".gif", ".tif", ".tiff", ".webp", ".heic", ".heif", ".ico",
         ".avif", ".jxl",
+        ".dpx", ".exr", ".cin", ".tga", ".jp2", ".j2k", ".hdr", ".sgi",
+        ".ppm", ".pgm", ".pbm", ".pnm", ".pam",
         ".dng", ".cr2", ".cr3", ".nef", ".nrw", ".arw", ".srf", ".sr2",
         ".orf", ".rw2", ".raf", ".pef", ".srw", ".3fr", ".iiq", ".rwl",
         ".erf", ".mrw", ".dcr", ".kdc", ".x3f",
@@ -45,6 +54,7 @@ public static class ImageLoader
 
     private static readonly HashSet<string> ImageExtensionSet = new(ImageExtensions, StringComparer.OrdinalIgnoreCase);
     private static readonly HashSet<string> RawExtensionSet = new(RawExtensions, StringComparer.OrdinalIgnoreCase);
+    private static readonly HashSet<string> FfmpegDirectExtensionSet = new(FfmpegDirectExtensions, StringComparer.OrdinalIgnoreCase);
 
     private readonly record struct CacheEntry(string Key, LoadedImage Image, long ByteSize);
     private readonly record struct ThumbCacheEntry(string Key, LoadedImage Image);
@@ -390,6 +400,9 @@ public static class ImageLoader
             if (!File.Exists(fullPath) || ct.IsCancellationRequested) return null;
             if (maxDimension <= 0) maxDimension = 16384;
 
+            if (FfmpegDirectExtensionSet.Contains(Path.GetExtension(fullPath)))
+                return TryLoadWithFfmpeg(fullPath, maxDimension, ct);
+
             bool isRaw = IsRawImage(fullPath);
 
             // Tier 1: WIC BitmapDecoder (with EXIF orientation + sRGB color management).
@@ -552,6 +565,9 @@ public static class ImageLoader
         try { fullPath = Path.GetFullPath(path); }
         catch { return null; }
         if (!File.Exists(fullPath) || ct.IsCancellationRequested) return null;
+
+        if (FfmpegDirectExtensionSet.Contains(Path.GetExtension(fullPath)))
+            return TryLoadWithFfmpeg(fullPath, maxDimension, ct);
 
         bool isRaw = IsRawImage(fullPath);
 

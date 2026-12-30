@@ -2741,7 +2741,7 @@ public sealed partial class MainWindow : Window
     private static readonly HashSet<string> SiblingMediaExtensions = new(StringComparer.OrdinalIgnoreCase)
     {
         ".mp4", ".m4v", ".mov", ".mkv", ".webm", ".avi", ".wmv", ".ts", ".m2ts", ".mts", ".mxf",
-        ".mpg", ".mpeg", ".flv", ".3gp", ".ogv", ".vob", ".braw", ".r3d", ".dng", ".exr", ".dpx",
+        ".mpg", ".mpeg", ".flv", ".3gp", ".ogv", ".vob", ".braw", ".r3d",
         ".mp3", ".flac", ".wav", ".m4a", ".aac", ".ogg", ".opus", ".wma", ".alac", ".aiff", ".aif",
     };
 

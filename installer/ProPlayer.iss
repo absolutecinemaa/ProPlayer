@@ -64,9 +64,9 @@ Name: "spanish"; MessagesFile: "compiler:Languages\Spanish.isl"
 ; English (default)
 english.TaskGroupIntegration=Windows integration:
 english.TaskDesktopIcon=Create a &desktop shortcut
-english.TaskAssocVideo=Associate &Video files (.mp4, .mov, .mkv, .mxf, .braw, .r3d, .exr, .dpx, ...)
+english.TaskAssocVideo=Associate &Video files (.mp4, .mov, .mkv, .mxf, .braw, .r3d, ...)
 english.TaskAssocAudio=Associate &Audio files (.flac, .mp3, .wav, .ogg, .opus, .m4a, .aac, ...)
-english.TaskAssocImage=Associate &Photo & Camera RAW files (.jpg, .png, .heic, .avif, .dng, .cr3, .nef, .arw, ...)
+english.TaskAssocImage=Associate &Photo, Stills & Camera RAW (.jpg, .png, .heic, .dpx, .exr, .dng, .cr3, .arw, ...)
 english.TaskRegThumbs=Enable Windows Explorer &Thumbnails
 english.ContextMenuOpen=Open in ProPlayer
 english.AppDescription=Fast professional audio, video, and photo player for Windows
@@ -79,9 +79,9 @@ english.OpenDefaultApps=Open Windows &Default Apps to set .mp4 / .jpg as default
 ; Russian
 russian.TaskGroupIntegration=Интеграция с Windows:
 russian.TaskDesktopIcon=Создать ярлык на &рабочем столе
-russian.TaskAssocVideo=Ассоциировать &видеофайлы (.mp4, .mov, .mkv, .mxf, .braw, .r3d, .exr, .dpx, ...)
+russian.TaskAssocVideo=Ассоциировать &видеофайлы (.mp4, .mov, .mkv, .mxf, .braw, .r3d, ...)
 russian.TaskAssocAudio=Ассоциировать &аудиофайлы (.flac, .mp3, .wav, .ogg, .opus, .m4a, .aac, ...)
-russian.TaskAssocImage=Ассоциировать &фото и RAW (.jpg, .png, .heic, .avif, .dng, .cr3, .nef, .arw, ...)
+russian.TaskAssocImage=Ассоциировать &фото, стиллы и RAW (.jpg, .png, .heic, .dpx, .exr, .dng, .cr3, .arw, ...)
 russian.TaskRegThumbs=Включить &эскизы в Проводнике Windows
 russian.ContextMenuOpen=Открыть в ProPlayer
 russian.AppDescription=Быстрый профессиональный аудио-, видео- и фотоплеер для Windows
@@ -94,9 +94,9 @@ russian.OpenDefaultApps=Открыть «&Приложения по умолча
 ; German
 german.TaskGroupIntegration=Windows-Integration:
 german.TaskDesktopIcon=&Desktopverknüpfung erstellen
-german.TaskAssocVideo=&Videodateien verknüpfen (.mp4, .mov, .mkv, .mxf, .braw, .r3d, .exr, .dpx, ...)
+german.TaskAssocVideo=&Videodateien verknüpfen (.mp4, .mov, .mkv, .mxf, .braw, .r3d, ...)
 german.TaskAssocAudio=&Audiodateien verknüpfen (.flac, .mp3, .wav, .ogg, .opus, .m4a, .aac, ...)
-german.TaskAssocImage=&Foto- & Kamera-RAW-Dateien verknüpfen (.jpg, .png, .heic, .avif, .dng, .cr3, .nef, .arw, ...)
+german.TaskAssocImage=&Foto-, Still- & Kamera-RAW-Dateien verknüpfen (.jpg, .png, .heic, .dpx, .exr, .dng, .cr3, .arw, ...)
 german.TaskRegThumbs=&Miniaturansichten im Windows Explorer aktivieren
 german.ContextMenuOpen=In ProPlayer öffnen
 german.AppDescription=Schneller professioneller Audio-, Video- und Fotoplayer für Windows
@@ -109,9 +109,9 @@ german.OpenDefaultApps=&Windows-Standard-Apps öffnen (für .mp4 / .jpg)
 ; Spanish
 spanish.TaskGroupIntegration=Integración con Windows:
 spanish.TaskDesktopIcon=Crear un acceso directo en el &escritorio
-spanish.TaskAssocVideo=Asociar archivos de &vídeo (.mp4, .mov, .mkv, .mxf, .braw, .r3d, .exr, .dpx, ...)
+spanish.TaskAssocVideo=Asociar archivos de &vídeo (.mp4, .mov, .mkv, .mxf, .braw, .r3d, ...)
 spanish.TaskAssocAudio=Asociar archivos de &audio (.flac, .mp3, .wav, .ogg, .opus, .m4a, .aac, ...)
-spanish.TaskAssocImage=Asociar &fotos y RAW de cámara (.jpg, .png, .heic, .avif, .dng, .cr3, .nef, .arw, ...)
+spanish.TaskAssocImage=Asociar &fotos, fotogramas y RAW (.jpg, .png, .heic, .dpx, .exr, .dng, .cr3, .arw, ...)
 spanish.TaskRegThumbs=Habilitar &miniaturas en el Explorador de Windows
 spanish.ContextMenuOpen=Abrir en ProPlayer
 spanish.AppDescription=Reproductor profesional rápido de audio, vídeo y fotos para Windows
@@ -188,8 +188,10 @@ Root: HKA; Subkey: "Software\Classes\.ts"; ValueType: string; ValueData: "ProPla
 Root: HKA; Subkey: "Software\Classes\.m2ts"; ValueType: string; ValueData: "ProPlayer.Video"; Flags: uninsdeletevalue; Tasks: assocvideo
 Root: HKA; Subkey: "Software\Classes\.braw"; ValueType: string; ValueData: "ProPlayer.Raw"; Flags: uninsdeletevalue; Tasks: assocvideo
 Root: HKA; Subkey: "Software\Classes\.r3d"; ValueType: string; ValueData: "ProPlayer.Raw"; Flags: uninsdeletevalue; Tasks: assocvideo
-Root: HKA; Subkey: "Software\Classes\.exr"; ValueType: string; ValueData: "ProPlayer.Raw"; Flags: uninsdeletevalue; Tasks: assocvideo
-Root: HKA; Subkey: "Software\Classes\.dpx"; ValueType: string; ValueData: "ProPlayer.Raw"; Flags: uninsdeletevalue; Tasks: assocvideo
+Root: HKA; Subkey: "Software\Classes\.exr"; ValueType: string; ValueData: "ProPlayer.Image"; Flags: uninsdeletevalue; Tasks: associmage
+Root: HKA; Subkey: "Software\Classes\.dpx"; ValueType: string; ValueData: "ProPlayer.Image"; Flags: uninsdeletevalue; Tasks: associmage
+Root: HKA; Subkey: "Software\Classes\.cin"; ValueType: string; ValueData: "ProPlayer.Image"; Flags: uninsdeletevalue; Tasks: associmage
+Root: HKA; Subkey: "Software\Classes\.tga"; ValueType: string; ValueData: "ProPlayer.Image"; Flags: uninsdeletevalue; Tasks: associmage
 Root: HKA; Subkey: "Software\Classes\.y4m"; ValueType: string; ValueData: "ProPlayer.Video"; Flags: uninsdeletevalue; Tasks: assocvideo
 
 Root: HKA; Subkey: "Software\Classes\.mp4\OpenWithProgids"; ValueType: none; ValueName: "ProPlayer.Video"; Flags: uninsdeletevalue; Tasks: assocvideo
@@ -202,8 +204,10 @@ Root: HKA; Subkey: "Software\Classes\.ts\OpenWithProgids"; ValueType: none; Valu
 Root: HKA; Subkey: "Software\Classes\.m2ts\OpenWithProgids"; ValueType: none; ValueName: "ProPlayer.Video"; Flags: uninsdeletevalue; Tasks: assocvideo
 Root: HKA; Subkey: "Software\Classes\.braw\OpenWithProgids"; ValueType: none; ValueName: "ProPlayer.Raw"; Flags: uninsdeletevalue; Tasks: assocvideo
 Root: HKA; Subkey: "Software\Classes\.r3d\OpenWithProgids"; ValueType: none; ValueName: "ProPlayer.Raw"; Flags: uninsdeletevalue; Tasks: assocvideo
-Root: HKA; Subkey: "Software\Classes\.exr\OpenWithProgids"; ValueType: none; ValueName: "ProPlayer.Raw"; Flags: uninsdeletevalue; Tasks: assocvideo
-Root: HKA; Subkey: "Software\Classes\.dpx\OpenWithProgids"; ValueType: none; ValueName: "ProPlayer.Raw"; Flags: uninsdeletevalue; Tasks: assocvideo
+Root: HKA; Subkey: "Software\Classes\.exr\OpenWithProgids"; ValueType: none; ValueName: "ProPlayer.Image"; Flags: uninsdeletevalue; Tasks: associmage
+Root: HKA; Subkey: "Software\Classes\.dpx\OpenWithProgids"; ValueType: none; ValueName: "ProPlayer.Image"; Flags: uninsdeletevalue; Tasks: associmage
+Root: HKA; Subkey: "Software\Classes\.cin\OpenWithProgids"; ValueType: none; ValueName: "ProPlayer.Image"; Flags: uninsdeletevalue; Tasks: associmage
+Root: HKA; Subkey: "Software\Classes\.tga\OpenWithProgids"; ValueType: none; ValueName: "ProPlayer.Image"; Flags: uninsdeletevalue; Tasks: associmage
 Root: HKA; Subkey: "Software\Classes\.y4m\OpenWithProgids"; ValueType: none; ValueName: "ProPlayer.Video"; Flags: uninsdeletevalue; Tasks: assocvideo
 
 Root: HKA; Subkey: "Software\Classes\Applications\{#MyAppExeName}\SupportedTypes"; ValueType: string; ValueName: ".mp4"; ValueData: ""; Flags: uninsdeletevalue; Tasks: assocvideo
@@ -216,8 +220,10 @@ Root: HKA; Subkey: "Software\Classes\Applications\{#MyAppExeName}\SupportedTypes
 Root: HKA; Subkey: "Software\Classes\Applications\{#MyAppExeName}\SupportedTypes"; ValueType: string; ValueName: ".m2ts"; ValueData: ""; Flags: uninsdeletevalue; Tasks: assocvideo
 Root: HKA; Subkey: "Software\Classes\Applications\{#MyAppExeName}\SupportedTypes"; ValueType: string; ValueName: ".braw"; ValueData: ""; Flags: uninsdeletevalue; Tasks: assocvideo
 Root: HKA; Subkey: "Software\Classes\Applications\{#MyAppExeName}\SupportedTypes"; ValueType: string; ValueName: ".r3d"; ValueData: ""; Flags: uninsdeletevalue; Tasks: assocvideo
-Root: HKA; Subkey: "Software\Classes\Applications\{#MyAppExeName}\SupportedTypes"; ValueType: string; ValueName: ".exr"; ValueData: ""; Flags: uninsdeletevalue; Tasks: assocvideo
-Root: HKA; Subkey: "Software\Classes\Applications\{#MyAppExeName}\SupportedTypes"; ValueType: string; ValueName: ".dpx"; ValueData: ""; Flags: uninsdeletevalue; Tasks: assocvideo
+Root: HKA; Subkey: "Software\Classes\Applications\{#MyAppExeName}\SupportedTypes"; ValueType: string; ValueName: ".exr"; ValueData: ""; Flags: uninsdeletevalue; Tasks: associmage
+Root: HKA; Subkey: "Software\Classes\Applications\{#MyAppExeName}\SupportedTypes"; ValueType: string; ValueName: ".dpx"; ValueData: ""; Flags: uninsdeletevalue; Tasks: associmage
+Root: HKA; Subkey: "Software\Classes\Applications\{#MyAppExeName}\SupportedTypes"; ValueType: string; ValueName: ".cin"; ValueData: ""; Flags: uninsdeletevalue; Tasks: associmage
+Root: HKA; Subkey: "Software\Classes\Applications\{#MyAppExeName}\SupportedTypes"; ValueType: string; ValueName: ".tga"; ValueData: ""; Flags: uninsdeletevalue; Tasks: associmage
 Root: HKA; Subkey: "Software\Classes\Applications\{#MyAppExeName}\SupportedTypes"; ValueType: string; ValueName: ".y4m"; ValueData: ""; Flags: uninsdeletevalue; Tasks: assocvideo
 
 Root: HKA; Subkey: "Software\ProPlayer\Capabilities\FileAssociations"; ValueType: string; ValueName: ".mp4"; ValueData: "ProPlayer.Video"; Flags: uninsdeletevalue; Tasks: assocvideo
@@ -230,8 +236,10 @@ Root: HKA; Subkey: "Software\ProPlayer\Capabilities\FileAssociations"; ValueType
 Root: HKA; Subkey: "Software\ProPlayer\Capabilities\FileAssociations"; ValueType: string; ValueName: ".m2ts"; ValueData: "ProPlayer.Video"; Flags: uninsdeletevalue; Tasks: assocvideo
 Root: HKA; Subkey: "Software\ProPlayer\Capabilities\FileAssociations"; ValueType: string; ValueName: ".braw"; ValueData: "ProPlayer.Raw"; Flags: uninsdeletevalue; Tasks: assocvideo
 Root: HKA; Subkey: "Software\ProPlayer\Capabilities\FileAssociations"; ValueType: string; ValueName: ".r3d"; ValueData: "ProPlayer.Raw"; Flags: uninsdeletevalue; Tasks: assocvideo
-Root: HKA; Subkey: "Software\ProPlayer\Capabilities\FileAssociations"; ValueType: string; ValueName: ".exr"; ValueData: "ProPlayer.Raw"; Flags: uninsdeletevalue; Tasks: assocvideo
-Root: HKA; Subkey: "Software\ProPlayer\Capabilities\FileAssociations"; ValueType: string; ValueName: ".dpx"; ValueData: "ProPlayer.Raw"; Flags: uninsdeletevalue; Tasks: assocvideo
+Root: HKA; Subkey: "Software\ProPlayer\Capabilities\FileAssociations"; ValueType: string; ValueName: ".exr"; ValueData: "ProPlayer.Image"; Flags: uninsdeletevalue; Tasks: associmage
+Root: HKA; Subkey: "Software\ProPlayer\Capabilities\FileAssociations"; ValueType: string; ValueName: ".dpx"; ValueData: "ProPlayer.Image"; Flags: uninsdeletevalue; Tasks: associmage
+Root: HKA; Subkey: "Software\ProPlayer\Capabilities\FileAssociations"; ValueType: string; ValueName: ".cin"; ValueData: "ProPlayer.Image"; Flags: uninsdeletevalue; Tasks: associmage
+Root: HKA; Subkey: "Software\ProPlayer\Capabilities\FileAssociations"; ValueType: string; ValueName: ".tga"; ValueData: "ProPlayer.Image"; Flags: uninsdeletevalue; Tasks: associmage
 Root: HKA; Subkey: "Software\ProPlayer\Capabilities\FileAssociations"; ValueType: string; ValueName: ".y4m"; ValueData: "ProPlayer.Video"; Flags: uninsdeletevalue; Tasks: assocvideo
 
 Root: HKA; Subkey: "Software\Classes\SystemFileAssociations\.mp4\shell\ProPlayerOpen"; ValueType: string; ValueData: "{cm:ContextMenuOpen}"; Flags: uninsdeletekey; Tasks: assocvideo
@@ -264,12 +272,18 @@ Root: HKA; Subkey: "Software\Classes\SystemFileAssociations\.braw\shell\ProPlaye
 Root: HKA; Subkey: "Software\Classes\SystemFileAssociations\.r3d\shell\ProPlayerOpen"; ValueType: string; ValueData: "{cm:ContextMenuOpen}"; Flags: uninsdeletekey; Tasks: assocvideo
 Root: HKA; Subkey: "Software\Classes\SystemFileAssociations\.r3d\shell\ProPlayerOpen"; ValueType: string; ValueName: "Icon"; ValueData: """{app}\{#MyAppExeName}"",0"; Tasks: assocvideo
 Root: HKA; Subkey: "Software\Classes\SystemFileAssociations\.r3d\shell\ProPlayerOpen\command"; ValueType: string; ValueData: """{app}\{#MyAppExeName}"" ""%1"""; Tasks: assocvideo
-Root: HKA; Subkey: "Software\Classes\SystemFileAssociations\.exr\shell\ProPlayerOpen"; ValueType: string; ValueData: "{cm:ContextMenuOpen}"; Flags: uninsdeletekey; Tasks: assocvideo
-Root: HKA; Subkey: "Software\Classes\SystemFileAssociations\.exr\shell\ProPlayerOpen"; ValueType: string; ValueName: "Icon"; ValueData: """{app}\{#MyAppExeName}"",0"; Tasks: assocvideo
-Root: HKA; Subkey: "Software\Classes\SystemFileAssociations\.exr\shell\ProPlayerOpen\command"; ValueType: string; ValueData: """{app}\{#MyAppExeName}"" ""%1"""; Tasks: assocvideo
-Root: HKA; Subkey: "Software\Classes\SystemFileAssociations\.dpx\shell\ProPlayerOpen"; ValueType: string; ValueData: "{cm:ContextMenuOpen}"; Flags: uninsdeletekey; Tasks: assocvideo
-Root: HKA; Subkey: "Software\Classes\SystemFileAssociations\.dpx\shell\ProPlayerOpen"; ValueType: string; ValueName: "Icon"; ValueData: """{app}\{#MyAppExeName}"",0"; Tasks: assocvideo
-Root: HKA; Subkey: "Software\Classes\SystemFileAssociations\.dpx\shell\ProPlayerOpen\command"; ValueType: string; ValueData: """{app}\{#MyAppExeName}"" ""%1"""; Tasks: assocvideo
+Root: HKA; Subkey: "Software\Classes\SystemFileAssociations\.exr\shell\ProPlayerOpen"; ValueType: string; ValueData: "{cm:ContextMenuOpen}"; Flags: uninsdeletekey; Tasks: associmage
+Root: HKA; Subkey: "Software\Classes\SystemFileAssociations\.exr\shell\ProPlayerOpen"; ValueType: string; ValueName: "Icon"; ValueData: """{app}\{#MyAppExeName}"",0"; Tasks: associmage
+Root: HKA; Subkey: "Software\Classes\SystemFileAssociations\.exr\shell\ProPlayerOpen\command"; ValueType: string; ValueData: """{app}\{#MyAppExeName}"" ""%1"""; Tasks: associmage
+Root: HKA; Subkey: "Software\Classes\SystemFileAssociations\.dpx\shell\ProPlayerOpen"; ValueType: string; ValueData: "{cm:ContextMenuOpen}"; Flags: uninsdeletekey; Tasks: associmage
+Root: HKA; Subkey: "Software\Classes\SystemFileAssociations\.dpx\shell\ProPlayerOpen"; ValueType: string; ValueName: "Icon"; ValueData: """{app}\{#MyAppExeName}"",0"; Tasks: associmage
+Root: HKA; Subkey: "Software\Classes\SystemFileAssociations\.dpx\shell\ProPlayerOpen\command"; ValueType: string; ValueData: """{app}\{#MyAppExeName}"" ""%1"""; Tasks: associmage
+Root: HKA; Subkey: "Software\Classes\SystemFileAssociations\.cin\shell\ProPlayerOpen"; ValueType: string; ValueData: "{cm:ContextMenuOpen}"; Flags: uninsdeletekey; Tasks: associmage
+Root: HKA; Subkey: "Software\Classes\SystemFileAssociations\.cin\shell\ProPlayerOpen"; ValueType: string; ValueName: "Icon"; ValueData: """{app}\{#MyAppExeName}"",0"; Tasks: associmage
+Root: HKA; Subkey: "Software\Classes\SystemFileAssociations\.cin\shell\ProPlayerOpen\command"; ValueType: string; ValueData: """{app}\{#MyAppExeName}"" ""%1"""; Tasks: associmage
+Root: HKA; Subkey: "Software\Classes\SystemFileAssociations\.tga\shell\ProPlayerOpen"; ValueType: string; ValueData: "{cm:ContextMenuOpen}"; Flags: uninsdeletekey; Tasks: associmage
+Root: HKA; Subkey: "Software\Classes\SystemFileAssociations\.tga\shell\ProPlayerOpen"; ValueType: string; ValueName: "Icon"; ValueData: """{app}\{#MyAppExeName}"",0"; Tasks: associmage
+Root: HKA; Subkey: "Software\Classes\SystemFileAssociations\.tga\shell\ProPlayerOpen\command"; ValueType: string; ValueData: """{app}\{#MyAppExeName}"" ""%1"""; Tasks: associmage
 Root: HKA; Subkey: "Software\Classes\SystemFileAssociations\.y4m\shell\ProPlayerOpen"; ValueType: string; ValueData: "{cm:ContextMenuOpen}"; Flags: uninsdeletekey; Tasks: assocvideo
 Root: HKA; Subkey: "Software\Classes\SystemFileAssociations\.y4m\shell\ProPlayerOpen"; ValueType: string; ValueName: "Icon"; ValueData: """{app}\{#MyAppExeName}"",0"; Tasks: assocvideo
 Root: HKA; Subkey: "Software\Classes\SystemFileAssociations\.y4m\shell\ProPlayerOpen\command"; ValueType: string; ValueData: """{app}\{#MyAppExeName}"" ""%1"""; Tasks: assocvideo
@@ -530,6 +544,8 @@ Root: HKA; Subkey: "Software\Classes\.braw\ShellEx\{#ThumbHandlerIid}"; ValueTyp
 Root: HKA; Subkey: "Software\Classes\.r3d\ShellEx\{#ThumbHandlerIid}"; ValueType: string; ValueData: "{#ThumbClsid}"; Flags: uninsdeletevalue; Tasks: regthumbs; Check: HasThumbHandler
 Root: HKA; Subkey: "Software\Classes\.exr\ShellEx\{#ThumbHandlerIid}"; ValueType: string; ValueData: "{#ThumbClsid}"; Flags: uninsdeletevalue; Tasks: regthumbs; Check: HasThumbHandler
 Root: HKA; Subkey: "Software\Classes\.dpx\ShellEx\{#ThumbHandlerIid}"; ValueType: string; ValueData: "{#ThumbClsid}"; Flags: uninsdeletevalue; Tasks: regthumbs; Check: HasThumbHandler
+Root: HKA; Subkey: "Software\Classes\.cin\ShellEx\{#ThumbHandlerIid}"; ValueType: string; ValueData: "{#ThumbClsid}"; Flags: uninsdeletevalue; Tasks: regthumbs; Check: HasThumbHandler
+Root: HKA; Subkey: "Software\Classes\.tga\ShellEx\{#ThumbHandlerIid}"; ValueType: string; ValueData: "{#ThumbClsid}"; Flags: uninsdeletevalue; Tasks: regthumbs; Check: HasThumbHandler
 Root: HKA; Subkey: "Software\Classes\.y4m\ShellEx\{#ThumbHandlerIid}"; ValueType: string; ValueData: "{#ThumbClsid}"; Flags: uninsdeletevalue; Tasks: regthumbs; Check: HasThumbHandler
 Root: HKA; Subkey: "Software\Classes\.webp\ShellEx\{#ThumbHandlerIid}"; ValueType: string; ValueData: "{#ThumbClsid}"; Flags: uninsdeletevalue; Tasks: regthumbs; Check: HasThumbHandler
 Root: HKA; Subkey: "Software\Classes\.heic\ShellEx\{#ThumbHandlerIid}"; ValueType: string; ValueData: "{#ThumbClsid}"; Flags: uninsdeletevalue; Tasks: regthumbs; Check: HasThumbHandler
