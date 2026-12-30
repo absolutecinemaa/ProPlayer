@@ -5,7 +5,7 @@ All notable changes to **ProPlayer** will be documented in this file.
 The format is based on [Keep a Changelog](https://keepachangelog.com/en/1.1.0/),
 and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0.html).
 
-## [1.0.0] - 2026-12-30
+## [0.7.0 Beta] - 2026-12-30
 
 ### Added
 - **Video Playback Engine**: Custom C11 FFmpeg shim (`ffshim.dll`) + WinUI 3 + Direct3D 11 rendering pipeline with direct planar YUV (8/10/12/16-bit, 4:2:0 / 4:2:2 / 4:4:4) and semi-planar NV12/P010 shaders, BT.601/709/2020 color matrices, limited/full range handling, and rotation metadata support.

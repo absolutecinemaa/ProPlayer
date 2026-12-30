@@ -16,7 +16,7 @@ public sealed record UpdateInfo(
 /// </summary>
 public static class UpdateService
 {
-    public const string CurrentVersion = "1.0.0";
+    public const string CurrentVersion = "0.7.0 Beta";
 
     /// <summary>GitHub repository slug (<c>owner/repo</c>) queried for latest release.</summary>
     public const string RepoSlug = "absolutecinemaa/ProPlayer";
@@ -121,7 +121,7 @@ public static class UpdateService
         if (string.IsNullOrWhiteSpace(text)) return false;
 
         string core = text;
-        int dash = core.IndexOf('-');
+        int dash = core.IndexOfAny(new[] { '-', ' ' });
         if (dash >= 0) core = core[..dash];
         int plus = core.IndexOf('+');
         if (plus >= 0) core = core[..plus];

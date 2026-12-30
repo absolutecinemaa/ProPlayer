@@ -6,6 +6,7 @@
 
 *Fast, native Windows media player built with WinUI 3, Direct3D 11 & FFmpeg 9 — designed for editors, colorists, photographers, and anyone tired of clunky 2005-era players.*
 
+[![Version](https://img.shields.io/badge/Version-0.7.0%20Beta-262B36?style=flat-square)](https://github.com/absolutecinemaa/ProPlayer/releases)
 [![Windows](https://img.shields.io/badge/Windows-10%20%2F%2011%20x64-0D0F14?style=flat-square&logo=windows)](https://github.com/absolutecinemaa/ProPlayer/releases)
 [![Stack](https://img.shields.io/badge/WinUI%203%20%2B%20D3D11%20%2B%20FFmpeg%209-181C24?style=flat-square)](https://github.com/absolutecinemaa/ProPlayer)
 [![License: MIT](https://img.shields.io/badge/License-MIT-F0F3F8?style=flat-square)](LICENSE)
