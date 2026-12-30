@@ -98,8 +98,9 @@
                     HorizontalAlignment="Center"
                     VerticalAlignment="Center"
                     CornerRadius="22"
-                    Background="#9912141A"
-                    BorderBrush="#20FFFFFF"
+                    Background="#AD0A0C12"
+                    BackgroundSizing="OuterBorderEdge"
+                    BorderBrush="#44000000"
                     BorderThickness="1"
                     Padding="32,28">
                 <StackPanel Spacing="14">
@@ -301,8 +302,9 @@
         <Border x:Name="SubtitleBox"
                 VerticalAlignment="Bottom"
                 HorizontalAlignment="Center"
-                Background="#CC0C0E14"
-                BorderBrush="#1AFFFFFF"
+                Background="#B80A0C12"
+                BackgroundSizing="OuterBorderEdge"
+                BorderBrush="#48000000"
                 BorderThickness="1"
                 CornerRadius="12"
                 Padding="18,9"
@@ -329,8 +331,7 @@
                 CornerRadius="16"
                 Background="{StaticResource GlassSurfaceStrongBrush}"
                 BackgroundSizing="OuterBorderEdge"
-                BorderBrush="{StaticResource GlassBorderBrush}"
-                BorderThickness="1"
+                BorderThickness="0"
                 Visibility="Collapsed">
             <Grid>
                 <Grid.RowDefinitions>
@@ -573,10 +574,9 @@
                 MaxWidth="860"
                 Margin="24,0,24,20"
                 CornerRadius="20"
-                Background="#780C0E14"
+                Background="#A60A0C12"
                 BackgroundSizing="OuterBorderEdge"
-                BorderBrush="#1EFFFFFF"
-                BorderThickness="1">
+                BorderThickness="0">
             <Grid>
                 <Grid x:Name="PlayerBarContent" Padding="22,14,22,16" RowSpacing="8">
                     <Grid.RowDefinitions>

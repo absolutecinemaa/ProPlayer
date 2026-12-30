@@ -50,6 +50,7 @@ PrivilegesRequired=lowest
 PrivilegesRequiredOverridesAllowed=dialog
 ChangesAssociations=yes
 CloseApplications=yes
+CloseApplicationsFilter=*.exe
 RestartApplications=no
 DisableProgramGroupPage=auto
 

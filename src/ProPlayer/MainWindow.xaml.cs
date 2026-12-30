@@ -58,8 +58,8 @@ public sealed partial class MainWindow : Window
 
     private enum DrawerTab { Info, Markers, Subtitles }
 
-    private static readonly SolidColorBrush FloatingBarBrush = new(Color.FromArgb(0x78, 0x0C, 0x0E, 0x14));
-    private static readonly SolidColorBrush FloatingBarBorderBrush = new(Color.FromArgb(0x1E, 0xFF, 0xFF, 0xFF));
+    private static readonly Brush FloatingBarBrush = CreateFloatingBarBrush();
+    private static readonly SolidColorBrush FloatingBarBorderBrush = new(Color.FromArgb(0x00, 0x00, 0x00, 0x00));
     private static readonly Brush FullWidthBarBrush = CreateFullWidthBarBrush();
     private static readonly SolidColorBrush TransparentBrush = new(Color.FromArgb(0, 0, 0, 0));
     private static readonly SolidColorBrush DarkWindowBrush = new(Color.FromArgb(255, 14, 16, 21));
@@ -1102,7 +1102,7 @@ public sealed partial class MainWindow : Window
             PlayerBar.MaxWidth = _isPhoto ? 560 : 860;
             PlayerBar.Margin = new Thickness(24, 0, 24, 20);
             PlayerBar.CornerRadius = new CornerRadius(20);
-            PlayerBar.BorderThickness = new Thickness(1);
+            PlayerBar.BorderThickness = new Thickness(0);
             PlayerBar.BorderBrush = FloatingBarBorderBrush;
             PlayerBar.Background = FloatingBarBrush;
             PlayerBarContent.Padding = new Thickness(22, 14, 22, 16);
@@ -6677,6 +6677,15 @@ public sealed partial class MainWindow : Window
     }
 
     // ====================== helpers ======================
+
+    private static Brush CreateFloatingBarBrush()
+    {
+        // Deep Smoked Glass: slightly lighter at top, denser dark graphite toward bottom
+        var brush = new LinearGradientBrush { StartPoint = new Point(0, 0), EndPoint = new Point(0, 1) };
+        brush.GradientStops.Add(new GradientStop { Color = Color.FromArgb(0x9E, 0x0B, 0x0D, 0x13), Offset = 0.00 });
+        brush.GradientStops.Add(new GradientStop { Color = Color.FromArgb(0xB4, 0x08, 0x0A, 0x0F), Offset = 1.00 });
+        return brush;
+    }
 
     private static Brush CreateFullWidthBarBrush()
     {
