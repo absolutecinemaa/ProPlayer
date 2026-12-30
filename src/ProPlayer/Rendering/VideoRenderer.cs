@@ -526,12 +526,12 @@ public sealed class VideoRenderer : IDisposable
         _sceneH = Math.Max(2, _height);
         _blurAW = Math.Max(2, _sceneW / 4);
         _blurAH = Math.Max(2, _sceneH / 4);
-        _blurBW = Math.Max(2, _sceneW / 16);
-        _blurBH = Math.Max(2, _sceneH / 16);
-        _blurCW = Math.Max(2, _sceneW / 64);
-        _blurCH = Math.Max(2, _sceneH / 64);
-        _blurDW = Math.Max(2, _sceneW / 160);
-        _blurDH = Math.Max(2, _sceneH / 160);
+        _blurBW = Math.Max(2, _sceneW / 12);
+        _blurBH = Math.Max(2, _sceneH / 12);
+        _blurCW = Math.Max(2, _sceneW / 32);
+        _blurCH = Math.Max(2, _sceneH / 32);
+        _blurDW = Math.Max(2, _sceneW / 64);
+        _blurDH = Math.Max(2, _sceneH / 64);
 
         CreateTarget(_sceneW, _sceneH, out _sceneTex, out _sceneRtv, out _sceneSrv);
         CreateTarget(_blurAW, _blurAH, out _blurATex, out _blurARtv, out _blurASrv);
@@ -818,10 +818,19 @@ public sealed class VideoRenderer : IDisposable
         if (!(region.Width > 0f) || !(region.Height > 0f) || !(region.Opacity > 0.001f))
             return;
 
-        int vx = Math.Max(0, (int)MathF.Floor(region.X) - 1);
-        int vy = Math.Max(0, (int)MathF.Floor(region.Y) - 1);
-        int vr = Math.Min(_width, (int)MathF.Ceiling(region.X + region.Width) + 1);
-        int vb = Math.Min(_height, (int)MathF.Ceiling(region.Y + region.Height) + 1);
+        // Inset by 1px so the D3D11 frosted-glass quad never peeks outside the XAML rounded border.
+        const float inset = 1.0f;
+        float rx = region.X + inset;
+        float ry = region.Y + inset;
+        float rw = MathF.Max(0f, region.Width - inset * 2f);
+        float rh = MathF.Max(0f, region.Height - inset * 2f);
+        if (rw <= 0f || rh <= 0f)
+            return;
+
+        int vx = Math.Max(0, (int)MathF.Floor(rx));
+        int vy = Math.Max(0, (int)MathF.Floor(ry));
+        int vr = Math.Min(_width, (int)MathF.Ceiling(rx + rw));
+        int vb = Math.Min(_height, (int)MathF.Ceiling(ry + rh));
         int vw = vr - vx;
         int vh = vb - vy;
         if (vw <= 0 || vh <= 0)
@@ -830,8 +839,8 @@ public sealed class VideoRenderer : IDisposable
         var p = new BlitParams
         {
             InvSize = new Vector2(1f / _width, 1f / _height),
-            RectOrigin = new Vector4(region.X, region.Y, region.Width, region.Height),
-            RectParams = new Vector4(MathF.Max(0f, region.CornerRadius), Math.Clamp(region.Opacity, 0f, 1f), 1f, 0f),
+            RectOrigin = new Vector4(rx, ry, rw, rh),
+            RectParams = new Vector4(MathF.Max(0f, region.CornerRadius - inset), Math.Clamp(region.Opacity, 0f, 1f), 1f, 0f),
         };
         DrawBlit(_blurCSrv!, null, vx, vy, vw, vh, ref p, useAlphaBlend: true);
     }
@@ -901,8 +910,8 @@ public sealed class VideoRenderer : IDisposable
 
                 // Subtle vibrancy and luminance lift for crisp frosted glass
                 float luma = dot(rgb, float3(0.2126, 0.7152, 0.0722));
-                rgb = lerp(luma.xxx, rgb, 1.18);
-                rgb = saturate(rgb * 1.04 + 0.015);
+                rgb = lerp(luma.xxx, rgb, 1.24);
+                rgb = saturate(rgb * 1.08 + 0.025);
                 return float4(rgb, mask * c.a);
             }
             if (Grad.z > 0.5)

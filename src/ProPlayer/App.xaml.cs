@@ -36,9 +36,8 @@ public partial class App : Application
 
         var window = new MainWindow(hasInitialFile ? file : null);
         _window = window;
+        window.Activate();
         if (hasInitialFile)
-            window.OpenInitialFileAndActivate(file!);
-        else
-            window.Activate();
+            window.OpenFile(file!);
     }
 }

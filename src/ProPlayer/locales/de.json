@@ -195,6 +195,7 @@
   "settings.btn.marker": "Marken",
   "settings.btn.screenshot": "Screenshot",
   "settings.btn.fullscreen": "Vollbild",
+  "settings.show_waveform": "Audio-Wellenform anzeigen",
   "settings.diagnosticsHeader": "Diagnose & Fehlerberichte",
   "settings.copyLog": "Log kopieren",
   "settings.openLogFolder": "Ordner öffnen",

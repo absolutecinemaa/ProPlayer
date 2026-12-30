@@ -8,9 +8,9 @@
     <SolidColorBrush x:Key="PlayerTextDim" Color="#7E8796" />
 
     <!-- Surface & glass tokens -->
-    <SolidColorBrush x:Key="GlassSurfaceBrush" Color="#B812141A" />
-    <SolidColorBrush x:Key="GlassSurfaceStrongBrush" Color="#D9111318" />
-    <SolidColorBrush x:Key="GlassBorderBrush" Color="#22FFFFFF" />
+    <SolidColorBrush x:Key="GlassSurfaceBrush" Color="#7A12141A" />
+    <SolidColorBrush x:Key="GlassSurfaceStrongBrush" Color="#8A111318" />
+    <SolidColorBrush x:Key="GlassBorderBrush" Color="#28FFFFFF" />
     <SolidColorBrush x:Key="GlassHighlightBrush" Color="#14FFFFFF" />
 
     <!-- Interaction tokens -->

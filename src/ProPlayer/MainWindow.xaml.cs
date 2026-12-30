@@ -58,8 +58,8 @@ public sealed partial class MainWindow : Window
 
     private enum DrawerTab { Info, Markers, Subtitles }
 
-    private static readonly SolidColorBrush FloatingBarBrush = new(Color.FromArgb(0xD4, 0x0C, 0x0E, 0x14));
-    private static readonly SolidColorBrush FloatingBarBorderBrush = new(Color.FromArgb(0x16, 0xFF, 0xFF, 0xFF));
+    private static readonly SolidColorBrush FloatingBarBrush = new(Color.FromArgb(0x78, 0x0C, 0x0E, 0x14));
+    private static readonly SolidColorBrush FloatingBarBorderBrush = new(Color.FromArgb(0x1E, 0xFF, 0xFF, 0xFF));
     private static readonly Brush FullWidthBarBrush = CreateFullWidthBarBrush();
     private static readonly SolidColorBrush TransparentBrush = new(Color.FromArgb(0, 0, 0, 0));
     private static readonly SolidColorBrush DarkWindowBrush = new(Color.FromArgb(255, 14, 16, 21));
@@ -144,6 +144,7 @@ public sealed partial class MainWindow : Window
     private string _pendingBufferingLabel = "Буферизация…";
     private bool _bufferingOverlayVisible;
     private bool _pendingInitialActivate;
+    private readonly TaskCompletionSource _rootLoadedTcs = new(TaskCreationOptions.RunContinuationsAsynchronously);
 
     // Photo mode
     private bool _isPhoto;
@@ -300,15 +301,9 @@ public sealed partial class MainWindow : Window
         };
         _smtc.NextRequested += (_, _) => { if (_isPhoto) StepPhoto(1); else SeekBy(5_000_000); };
         _smtc.PreviousRequested += (_, _) => { if (_isPhoto) StepPhoto(-1); else SeekBy(-5_000_000); };
-        _hasAcrylicBackdrop = DesktopAcrylicController.IsSupported();
-        if (_hasAcrylicBackdrop)
-        {
-            SystemBackdrop = new DesktopAcrylicBackdrop();
-        }
-        else
-        {
-            Root.Background = DarkWindowBrush;
-        }
+        _hasAcrylicBackdrop = true;
+        Root.Background = TransparentBrush;
+        SystemBackdrop = new FrostedAcrylicBackdrop(hwnd);
 
         int dwmValue;
         if (Environment.OSVersion.Version.Build >= 22621)
@@ -331,9 +326,18 @@ public sealed partial class MainWindow : Window
         }
 
         if (initialFile is not null)
+        {
             EmptyState.Visibility = Visibility.Collapsed;
+            string ext = System.IO.Path.GetExtension(initialFile).ToLowerInvariant();
+            if (ext is ".mp3" or ".flac" or ".wav" or ".m4a" or ".ogg" or ".opus" or ".aac" or ".wma" or ".alac" or ".aiff" or ".aif")
+                ApplyFixedWindowSize(780, 390);
+            else
+                ApplyWindowSize(16.0 / 9.0);
+        }
         else
+        {
             ApplyWindowSize(16.0 / 9.0);
+        }
         ApplyBarStyle(_barStyle);
         ApplyBottomBarButtonVisibility();
 
@@ -482,6 +486,7 @@ public sealed partial class MainWindow : Window
 
     private void OnRootLoaded(object sender, RoutedEventArgs e)
     {
+        _rootLoadedTcs.TrySetResult();
         // Keep D3D11 VideoRenderer lazy on first media open for fast startup.
         InitComposition();
         UpdateTitleMarquee();
@@ -1098,6 +1103,7 @@ public sealed partial class MainWindow : Window
         ScreenshotButton.Visibility = canScreenshot && _settings.ShowScreenshotButton && w >= 560 ? Visibility.Visible : Visibility.Collapsed;
         FullscreenButton.Visibility = _settings.ShowFullscreenButton ? Visibility.Visible : Visibility.Collapsed;
         VolumeBar.Visibility = !_isPhoto && w >= 680 ? Visibility.Visible : Visibility.Collapsed;
+        WaveformView.Visibility = _settings.ShowAudioWaveform ? Visibility.Visible : Visibility.Collapsed;
     }
 
     private void UpdateSubtitleShift(bool animate)
@@ -1191,7 +1197,12 @@ public sealed partial class MainWindow : Window
         _pendingInitialActivate = false;
         _initialActivateTimer.Stop();
         if (!_closing)
+        {
             Activate();
+            var hwnd = WinRT.Interop.WindowNative.GetWindowHandle(this);
+            SystemBackdrop = null;
+            SystemBackdrop = new FrostedAcrylicBackdrop(hwnd);
+        }
     }
 
     public void OpenFile(string path) => OpenPath(path);
@@ -1343,8 +1354,16 @@ public sealed partial class MainWindow : Window
             _uploaded = null;
             _lastSeekGen = bp.SeekGeneration;
 
-            EnsureRenderer();
             var info = bp.Info;
+            if (_pendingInitialActivate)
+            {
+                ApplyWindowSize((double)info.DisplayWidth / Math.Max(1, info.DisplayHeight));
+                CompleteInitialActivate();
+                if (!Root.IsLoaded) await _rootLoadedTcs.Task;
+                if (ct.IsCancellationRequested || _closing) return;
+            }
+
+            EnsureRenderer();
             _renderer?.SetVideoInfo(info);
             _renderer?.SetCheckerboard(_checkerboard);
             if (_settings.AutoApplyLut)
@@ -1543,10 +1562,24 @@ public sealed partial class MainWindow : Window
             _uploaded = null;
             _lastSeekGen = player.SeekGeneration;
 
-            EnsureRenderer();
             var info = player.Info;
-            _renderer?.SetVideoInfo(info);
-            _renderer?.SetCheckerboard(_checkerboard);
+            if (_pendingInitialActivate)
+            {
+                if (info.HasVideo)
+                    ApplyWindowSize((double)info.DisplayWidth / Math.Max(1, info.DisplayHeight));
+                else
+                    ApplyFixedWindowSize(780, 390);
+                CompleteInitialActivate();
+                if (info.HasVideo && !Root.IsLoaded) await _rootLoadedTcs.Task;
+                if (ct.IsCancellationRequested || _closing) return;
+            }
+
+            if (info.HasVideo)
+            {
+                EnsureRenderer();
+                _renderer?.SetVideoInfo(info);
+                _renderer?.SetCheckerboard(_checkerboard);
+            }
             if (info.HasVideo && _settings.AutoApplyLut)
             {
                 string? autoId = LutEngine.DetectAutoLutId(path, info, isRawPhoto: false);
@@ -1612,11 +1645,14 @@ public sealed partial class MainWindow : Window
                 VideoPanel.Visibility = Visibility.Collapsed;
                 AudioPlaceholder.Visibility = Visibility.Visible;
                 AudioTitle.Text = System.IO.Path.GetFileNameWithoutExtension(path);
+                WaveformView.Visibility = _settings.ShowAudioWaveform ? Visibility.Visible : Visibility.Collapsed;
+                ResetAudioCoverArt();
                 DisposeThumbnailer();
                 _thumbCache.Clear();
                 ThumbImage.Source = null;
                 _thumbWantedUs = -1;
                 ApplyFixedWindowSize(780, 390);
+                _ = LoadAudioCoverArtAsync(path, cts.Token);
                 _markers = new MarkerFile();
                 _markersPath = null;
                 Timeline.ClearMarkers();
@@ -2027,6 +2063,15 @@ public sealed partial class MainWindow : Window
             _photoBgra = img.Bgra;
             _photoW = img.Width;
             _photoH = img.Height;
+
+            if (_pendingInitialActivate)
+            {
+                if (resizeWindow)
+                    ApplyWindowSize((double)img.Width / Math.Max(1, img.Height));
+                CompleteInitialActivate();
+                if (!Root.IsLoaded) await _rootLoadedTcs.Task;
+                if (ct.IsCancellationRequested || _closing) return;
+            }
 
             EnsureRenderer();
             _renderer?.SetVideoInfo(new MediaInfo { Width = img.Width, Height = img.Height, Fps = 0 });
@@ -5610,6 +5655,7 @@ public sealed partial class MainWindow : Window
         var btnMarker = MakeToggle(_settings.ShowMarkerButton);
         var btnScreenshot = MakeToggle(_settings.ShowScreenshotButton);
         var btnFullscreen = MakeToggle(_settings.ShowFullscreenButton);
+        var btnWaveform = MakeToggle(_settings.ShowAudioWaveform);
 
         var buttonsHeader = new TextBlock
         {
@@ -5627,6 +5673,7 @@ public sealed partial class MainWindow : Window
         buttonsList.Children.Add(MakeToggleRow(Loc.T("settings.btn.marker"), btnMarker));
         buttonsList.Children.Add(MakeToggleRow(Loc.T("settings.btn.screenshot"), btnScreenshot));
         buttonsList.Children.Add(MakeToggleRow(Loc.T("settings.btn.fullscreen"), btnFullscreen));
+        buttonsList.Children.Add(MakeToggleRow(Loc.T("settings.show_waveform"), btnWaveform));
 
         var interfaceTab = new StackPanel { Spacing = 8, VerticalAlignment = VerticalAlignment.Top, Visibility = Visibility.Collapsed };
         interfaceTab.Children.Add(barStyleRadios);
@@ -5920,6 +5967,7 @@ public sealed partial class MainWindow : Window
             _settings.ShowMarkerButton = btnMarker.IsOn;
             _settings.ShowScreenshotButton = btnScreenshot.IsOn;
             _settings.ShowFullscreenButton = btnFullscreen.IsOn;
+            _settings.ShowAudioWaveform = btnWaveform.IsOn;
             if (!saveProjectors.IsOn)
                 _settings.SavedProjectorDisplays.Clear();
             SettingsStore.Save(_settings);
@@ -6175,12 +6223,152 @@ public sealed partial class MainWindow : Window
     {
         var brush = new LinearGradientBrush { StartPoint = new Point(0, 0), EndPoint = new Point(0, 1) };
         brush.GradientStops.Add(new GradientStop { Color = Color.FromArgb(0x00, 0x08, 0x0A, 0x0E), Offset = 0.00 });
-        brush.GradientStops.Add(new GradientStop { Color = Color.FromArgb(0x0D, 0x08, 0x0A, 0x0E), Offset = 0.18 });
-        brush.GradientStops.Add(new GradientStop { Color = Color.FromArgb(0x2C, 0x08, 0x0A, 0x0E), Offset = 0.38 });
-        brush.GradientStops.Add(new GradientStop { Color = Color.FromArgb(0x66, 0x08, 0x0A, 0x0E), Offset = 0.60 });
-        brush.GradientStops.Add(new GradientStop { Color = Color.FromArgb(0xAC, 0x08, 0x0A, 0x0E), Offset = 0.82 });
-        brush.GradientStops.Add(new GradientStop { Color = Color.FromArgb(0xDE, 0x08, 0x0A, 0x0E), Offset = 1.00 });
+        brush.GradientStops.Add(new GradientStop { Color = Color.FromArgb(0x0A, 0x08, 0x0A, 0x0E), Offset = 0.18 });
+        brush.GradientStops.Add(new GradientStop { Color = Color.FromArgb(0x22, 0x08, 0x0A, 0x0E), Offset = 0.38 });
+        brush.GradientStops.Add(new GradientStop { Color = Color.FromArgb(0x4A, 0x08, 0x0A, 0x0E), Offset = 0.60 });
+        brush.GradientStops.Add(new GradientStop { Color = Color.FromArgb(0x78, 0x08, 0x0A, 0x0E), Offset = 0.82 });
+        brush.GradientStops.Add(new GradientStop { Color = Color.FromArgb(0xA6, 0x08, 0x0A, 0x0E), Offset = 1.00 });
         return brush;
+    }
+
+    private void ResetAudioCoverArt()
+    {
+        AudioCoverImage.Source = null;
+        AudioCoverBlurBg.Source = null;
+        AudioCoverFrame.Visibility = Visibility.Collapsed;
+        AudioCoverBlurBg.Visibility = Visibility.Collapsed;
+        AudioCoverBackdropScrim.Visibility = Visibility.Collapsed;
+        AudioTitle.Foreground = GetBrush("PlayerTextSecondary", Color.FromArgb(0xFF, 0xB8, 0xC0, 0xCC));
+        WaveformView.HighContrast = false;
+    }
+
+    private async Task LoadAudioCoverArtAsync(string path, CancellationToken ct)
+    {
+        try
+        {
+            byte[]? coverBytes = await Task.Run(() => FfShim.ReadAttachedPic(path), ct);
+            if (ct.IsCancellationRequested || coverBytes is null || coverBytes.Length < 16)
+                return;
+            if (!string.Equals(_currentPath, path, StringComparison.OrdinalIgnoreCase) || AudioPlaceholder.Visibility != Visibility.Visible)
+                return;
+
+            // Decode original cover image for the centered square card
+            using var ras = new Windows.Storage.Streams.InMemoryRandomAccessStream();
+            using (var writer = new Windows.Storage.Streams.DataWriter(ras.GetOutputStreamAt(0)))
+            {
+                writer.WriteBytes(coverBytes);
+                await writer.StoreAsync();
+                await writer.FlushAsync();
+                writer.DetachStream();
+            }
+
+            ras.Seek(0);
+            var coverBmp = new BitmapImage { DecodePixelWidth = 432 };
+            await coverBmp.SetSourceAsync(ras);
+
+            // Generate a heavily blurred low-res ambient backdrop on a background thread
+            ras.Seek(0);
+            var decoder = await Windows.Graphics.Imaging.BitmapDecoder.CreateAsync(ras);
+            const int blurW = 64, blurH = 64;
+            var transform = new Windows.Graphics.Imaging.BitmapTransform
+            {
+                ScaledWidth = blurW,
+                ScaledHeight = blurH,
+                InterpolationMode = Windows.Graphics.Imaging.BitmapInterpolationMode.Fant,
+            };
+            var pixelData = await decoder.GetPixelDataAsync(
+                Windows.Graphics.Imaging.BitmapPixelFormat.Bgra8,
+                Windows.Graphics.Imaging.BitmapAlphaMode.Premultiplied,
+                transform,
+                Windows.Graphics.Imaging.ExifOrientationMode.RespectExifOrientation,
+                Windows.Graphics.Imaging.ColorManagementMode.DoNotColorManage);
+            byte[] rawPixels = pixelData.DetachPixelData();
+
+            byte[] blurred = await Task.Run(() => BoxBlurBgra(rawPixels, blurW, blurH, radius: 5, passes: 3), ct);
+            if (ct.IsCancellationRequested || !string.Equals(_currentPath, path, StringComparison.OrdinalIgnoreCase))
+                return;
+
+            var blurWb = new WriteableBitmap(blurW, blurH);
+            using (var s = System.Runtime.InteropServices.WindowsRuntime.WindowsRuntimeBufferExtensions.AsStream(blurWb.PixelBuffer))
+                s.Write(blurred, 0, blurred.Length);
+            blurWb.Invalidate();
+
+            AudioCoverImage.Source = coverBmp;
+            AudioCoverBlurBg.Source = blurWb;
+            AudioCoverFrame.Visibility = Visibility.Visible;
+            AudioCoverBlurBg.Visibility = Visibility.Visible;
+            AudioCoverBackdropScrim.Visibility = Visibility.Visible;
+            AudioTitle.Foreground = GetBrush("PlayerText", Color.FromArgb(0xFF, 0xF4, 0xF6, 0xFA));
+            WaveformView.HighContrast = true;
+
+            if (!_fullscreen && AppWindow.Presenter is OverlappedPresenter op && op.State == OverlappedPresenterState.Restored)
+                ApplyFixedWindowSize(780, 560);
+        }
+        catch
+        {
+            // Cover art is optional; keep standard audio view on failure.
+        }
+    }
+
+    private static byte[] BoxBlurBgra(byte[] src, int w, int h, int radius, int passes)
+    {
+        byte[] a = new byte[src.Length];
+        byte[] b = new byte[src.Length];
+        Buffer.BlockCopy(src, 0, a, 0, src.Length);
+
+        for (int p = 0; p < passes; p++)
+        {
+            // Horizontal pass
+            for (int y = 0; y < h; y++)
+            {
+                int row = y * w * 4;
+                for (int x = 0; x < w; x++)
+                {
+                    int sumB = 0, sumG = 0, sumR = 0, count = 0;
+                    int x0 = Math.Max(0, x - radius);
+                    int x1 = Math.Min(w - 1, x + radius);
+                    for (int kx = x0; kx <= x1; kx++)
+                    {
+                        int idx = row + kx * 4;
+                        sumB += a[idx];
+                        sumG += a[idx + 1];
+                        sumR += a[idx + 2];
+                        count++;
+                    }
+                    int dst = row + x * 4;
+                    b[dst] = (byte)(sumB / count);
+                    b[dst + 1] = (byte)(sumG / count);
+                    b[dst + 2] = (byte)(sumR / count);
+                    b[dst + 3] = 255;
+                }
+            }
+
+            // Vertical pass
+            for (int x = 0; x < w; x++)
+            {
+                for (int y = 0; y < h; y++)
+                {
+                    int sumB = 0, sumG = 0, sumR = 0, count = 0;
+                    int y0 = Math.Max(0, y - radius);
+                    int y1 = Math.Min(h - 1, y + radius);
+                    for (int ky = y0; ky <= y1; ky++)
+                    {
+                        int idx = (ky * w + x) * 4;
+                        sumB += b[idx];
+                        sumG += b[idx + 1];
+                        sumR += b[idx + 2];
+                        count++;
+                    }
+                    int dst = (y * w + x) * 4;
+                    a[dst] = (byte)(sumB / count);
+                    a[dst + 1] = (byte)(sumG / count);
+                    a[dst + 2] = (byte)(sumR / count);
+                    a[dst + 3] = 255;
+                }
+            }
+        }
+
+        return a;
     }
 
     private static Brush GetBrush(string key, Color fallback)

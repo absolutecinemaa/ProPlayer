@@ -143,6 +143,10 @@ FFSHIM_API int32_t ffp_has_video(void* h);
  * Uses the handle's own decoder, so give the thumbnailer its own handle. */
 FFSHIM_API int32_t ffp_grab_bgra(void* h, int64_t us, int32_t out_w, int32_t out_h, uint8_t* out);
 
+/* Read embedded album cover art (AV_DISPOSITION_ATTACHED_PIC) raw image bytes from a file.
+ * Pass out == NULL to query the required byte size. Returns byte size (>0) or 0 if none. */
+FFSHIM_API int32_t ffp_read_attached_pic(const char* utf8_path, uint8_t* out, int32_t max_bytes);
+
 #ifdef __cplusplus
 }
 #endif

@@ -30,6 +30,13 @@ public sealed partial class AudioWaveformView : UserControl
     private const byte UpcomingR = 0x4D, UpcomingG = 0x54, UpcomingB = 0x62, UpcomingA = 0xFF;
     private const byte BaselineR = 0xFF, BaselineG = 0xFF, BaselineB = 0xFF, BaselineA = 0x1C;
 
+    // Higher-contrast lighter palette used over darkened blurred album cover backgrounds.
+    private const byte CoverPlayedR = 0xF5, CoverPlayedG = 0xF7, CoverPlayedB = 0xFC, CoverPlayedA = 0xFF;
+    private const byte CoverUpcomingR = 0xA8, CoverUpcomingG = 0xB2, CoverUpcomingB = 0xC4, CoverUpcomingA = 0xCC;
+    private const byte CoverBaselineR = 0xFF, CoverBaselineG = 0xFF, CoverBaselineB = 0xFF, CoverBaselineA = 0x2E;
+
+    private bool _highContrast;
+
     private WriteableBitmap? _bitmap;
     private Stream? _pixelStream;
     private byte[] _pixels = Array.Empty<byte>();
@@ -63,6 +70,23 @@ public sealed partial class AudioWaveformView : UserControl
     public AudioWaveformView()
     {
         InitializeComponent();
+    }
+
+    /// <summary>Enables a lighter, higher-contrast bar palette for blurred cover-art backgrounds.</summary>
+    public bool HighContrast
+    {
+        get => _highContrast;
+        set
+        {
+            if (_highContrast == value) return;
+            _highContrast = value;
+            if (_bitmapWidth > 0)
+            {
+                RebuildColorLuts();
+                _dirty = true;
+                Render();
+            }
+        }
     }
 
     /// <summary>Visible time span across the full control width in seconds [2..120].</summary>
@@ -386,9 +410,33 @@ public sealed partial class AudioWaveformView : UserControl
 
             float fade = (float)Math.Clamp(f, 0.0, 1.0);
             _fadeLut[x] = fade;
-            _playedLut[x] = PackPremulBgra(PlayedR, PlayedG, PlayedB, PlayedA, fade);
-            _upcomingLut[x] = PackPremulBgra(UpcomingR, UpcomingG, UpcomingB, UpcomingA, fade);
-            _baselineLut[x] = PackPremulBgra(BaselineR, BaselineG, BaselineB, BaselineA, fade);
+            _playedLut[x] = _highContrast
+                ? PackPremulBgra(CoverPlayedR, CoverPlayedG, CoverPlayedB, CoverPlayedA, fade)
+                : PackPremulBgra(PlayedR, PlayedG, PlayedB, PlayedA, fade);
+            _upcomingLut[x] = _highContrast
+                ? PackPremulBgra(CoverUpcomingR, CoverUpcomingG, CoverUpcomingB, CoverUpcomingA, fade)
+                : PackPremulBgra(UpcomingR, UpcomingG, UpcomingB, UpcomingA, fade);
+            _baselineLut[x] = _highContrast
+                ? PackPremulBgra(CoverBaselineR, CoverBaselineG, CoverBaselineB, CoverBaselineA, fade)
+                : PackPremulBgra(BaselineR, BaselineG, BaselineB, BaselineA, fade);
+        }
+    }
+
+    private void RebuildColorLuts()
+    {
+        int w = _fadeLut.Length;
+        for (int x = 0; x < w; x++)
+        {
+            float fade = _fadeLut[x];
+            _playedLut[x] = _highContrast
+                ? PackPremulBgra(CoverPlayedR, CoverPlayedG, CoverPlayedB, CoverPlayedA, fade)
+                : PackPremulBgra(PlayedR, PlayedG, PlayedB, PlayedA, fade);
+            _upcomingLut[x] = _highContrast
+                ? PackPremulBgra(CoverUpcomingR, CoverUpcomingG, CoverUpcomingB, CoverUpcomingA, fade)
+                : PackPremulBgra(UpcomingR, UpcomingG, UpcomingB, UpcomingA, fade);
+            _baselineLut[x] = _highContrast
+                ? PackPremulBgra(CoverBaselineR, CoverBaselineG, CoverBaselineB, CoverBaselineA, fade)
+                : PackPremulBgra(BaselineR, BaselineG, BaselineB, BaselineA, fade);
         }
     }
 
@@ -570,8 +618,12 @@ public sealed partial class AudioWaveformView : UserControl
                         {
                             float alpha = fadeLut[x] * coverage;
                             pixels32[row + x] = isPlayed
-                                ? PackPremulBgra(PlayedR, PlayedG, PlayedB, PlayedA, alpha)
-                                : PackPremulBgra(UpcomingR, UpcomingG, UpcomingB, UpcomingA, alpha);
+                                ? (_highContrast
+                                    ? PackPremulBgra(CoverPlayedR, CoverPlayedG, CoverPlayedB, CoverPlayedA, alpha)
+                                    : PackPremulBgra(PlayedR, PlayedG, PlayedB, PlayedA, alpha))
+                                : (_highContrast
+                                    ? PackPremulBgra(CoverUpcomingR, CoverUpcomingG, CoverUpcomingB, CoverUpcomingA, alpha)
+                                    : PackPremulBgra(UpcomingR, UpcomingG, UpcomingB, UpcomingA, alpha));
                         }
                     }
                 }

@@ -333,7 +333,22 @@ int32_t ffp_open(void* h, const char* path, int32_t hw)
     ret = avformat_find_stream_info(f->fmt, NULL);
     if (ret < 0) { set_err(f, ret); ffp_close(f); return ret; }
 
-    f->vstream = av_find_best_stream(f->fmt, AVMEDIA_TYPE_VIDEO, -1, -1, NULL, 0);
+    /* Skip embedded album art (AV_DISPOSITION_ATTACHED_PIC) so audio files with cover art
+     * are opened in audio mode rather than treated as 1-frame video files. */
+    f->vstream = -1;
+    int best_v = av_find_best_stream(f->fmt, AVMEDIA_TYPE_VIDEO, -1, -1, NULL, 0);
+    if (best_v >= 0 && !(f->fmt->streams[best_v]->disposition & AV_DISPOSITION_ATTACHED_PIC)) {
+        f->vstream = best_v;
+    } else {
+        for (unsigned i = 0; i < f->fmt->nb_streams; i++) {
+            AVStream* st = f->fmt->streams[i];
+            if (st->codecpar->codec_type == AVMEDIA_TYPE_VIDEO &&
+                !(st->disposition & AV_DISPOSITION_ATTACHED_PIC)) {
+                f->vstream = (int)i;
+                break;
+            }
+        }
+    }
     f->astream = av_find_best_stream(f->fmt, AVMEDIA_TYPE_AUDIO, -1, -1, NULL, 0);
     if (f->vstream < 0 && f->astream < 0) {
         snprintf(f->err, sizeof(f->err), "no video or audio stream");
@@ -367,9 +382,12 @@ int32_t ffp_open(void* h, const char* path, int32_t hw)
     f->info.nb_video_streams = 0;
     f->info.nb_audio_streams = 0;
     for (unsigned i = 0; i < f->fmt->nb_streams; i++) {
-        enum AVMediaType t = f->fmt->streams[i]->codecpar->codec_type;
-        if (t == AVMEDIA_TYPE_VIDEO) f->info.nb_video_streams++;
-        else if (t == AVMEDIA_TYPE_AUDIO) f->info.nb_audio_streams++;
+        AVStream* st = f->fmt->streams[i];
+        enum AVMediaType t = st->codecpar->codec_type;
+        if (t == AVMEDIA_TYPE_VIDEO && !(st->disposition & AV_DISPOSITION_ATTACHED_PIC))
+            f->info.nb_video_streams++;
+        else if (t == AVMEDIA_TYPE_AUDIO)
+            f->info.nb_audio_streams++;
     }
 
     f->info.duration_us = (f->fmt->duration > 0) ? f->fmt->duration : -1;
@@ -1521,4 +1539,30 @@ int32_t ffp_grab_bgra(void* h, int64_t us, int32_t out_w, int32_t out_h, uint8_t
     size_t n = (size_t)out_w * (size_t)out_h;
     for (size_t i = 0; i < n; i++) out[i * 4 + 3] = 255;
     return 1;
+}
+
+int32_t ffp_read_attached_pic(const char* utf8_path, uint8_t* out, int32_t max_bytes)
+{
+    if (!utf8_path || !utf8_path[0]) return 0;
+
+    AVFormatContext* fmt = NULL;
+    if (avformat_open_input(&fmt, utf8_path, NULL, NULL) < 0) return 0;
+    avformat_find_stream_info(fmt, NULL);
+
+    int32_t result = 0;
+    for (unsigned i = 0; i < fmt->nb_streams; i++) {
+        AVStream* st = fmt->streams[i];
+        if ((st->disposition & AV_DISPOSITION_ATTACHED_PIC) &&
+            st->attached_pic.data && st->attached_pic.size > 0) {
+            result = st->attached_pic.size;
+            if (out && max_bytes > 0) {
+                int32_t to_copy = result < max_bytes ? result : max_bytes;
+                memcpy(out, st->attached_pic.data, (size_t)to_copy);
+            }
+            break;
+        }
+    }
+
+    avformat_close_input(&fmt);
+    return result;
 }

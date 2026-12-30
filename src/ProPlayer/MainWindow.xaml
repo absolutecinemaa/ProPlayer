@@ -10,9 +10,9 @@
         <Border x:Name="AlphaGlassBackdrop" Visibility="Collapsed" IsHitTestVisible="False">
             <Border.Background>
                 <LinearGradientBrush StartPoint="0,0" EndPoint="1,1">
-                    <GradientStop Color="#9E0B0D14" Offset="0" />
-                    <GradientStop Color="#B20E111A" Offset="0.5" />
-                    <GradientStop Color="#A4090B10" Offset="1" />
+                    <GradientStop Color="#460B0D14" Offset="0" />
+                    <GradientStop Color="#580E111A" Offset="0.5" />
+                    <GradientStop Color="#4C090B10" Offset="1" />
                 </LinearGradientBrush>
             </Border.Background>
         </Border>
@@ -28,12 +28,46 @@
             </SwapChainPanel.ContextFlyout>
         </SwapChainPanel>
 
-        <!-- Audio-only compact waveform view -->
+        <!-- Audio-only view (with optional embedded cover art & heavily blurred full-bleed backdrop) -->
         <Grid x:Name="AudioPlaceholder"
               Visibility="Collapsed"
-              Background="#0D0F14"
-              Padding="0,54,0,138">
-            <StackPanel VerticalAlignment="Center" HorizontalAlignment="Stretch" Spacing="12">
+              Background="#0D0F14">
+
+            <Image x:Name="AudioCoverBlurBg"
+                   Stretch="UniformToFill"
+                   Visibility="Collapsed"
+                   IsHitTestVisible="False" />
+
+            <Border x:Name="AudioCoverBackdropScrim"
+                    Visibility="Collapsed"
+                    IsHitTestVisible="False">
+                <Border.Background>
+                    <LinearGradientBrush StartPoint="0,0" EndPoint="0,1">
+                        <GradientStop Color="#8807090F" Offset="0" />
+                        <GradientStop Color="#A60A0C12" Offset="0.55" />
+                        <GradientStop Color="#C407090F" Offset="1" />
+                    </LinearGradientBrush>
+                </Border.Background>
+            </Border>
+
+            <StackPanel VerticalAlignment="Center"
+                        HorizontalAlignment="Stretch"
+                        Spacing="14"
+                        Padding="0,54,0,138">
+                <Border x:Name="AudioCoverFrame"
+                        Width="216"
+                        Height="216"
+                        CornerRadius="16"
+                        Background="#24000000"
+                        BackgroundSizing="OuterBorderEdge"
+                        BorderBrush="#2AFFFFFF"
+                        BorderThickness="1"
+                        HorizontalAlignment="Center"
+                        Visibility="Collapsed">
+                    <Image x:Name="AudioCoverImage"
+                           Stretch="UniformToFill" />
+                </Border>
+
                 <TextBlock x:Name="AudioTitle"
                            Text=""
                            FontSize="15"
@@ -46,7 +80,7 @@
                            TextTrimming="CharacterEllipsis" />
 
                 <controls:AudioWaveformView x:Name="WaveformView"
-                                            Height="128"
+                                            Height="116"
                                             HorizontalAlignment="Stretch" />
             </StackPanel>
         </Grid>
@@ -55,8 +89,8 @@
         <Grid x:Name="EmptyState">
             <Grid.Background>
                 <LinearGradientBrush StartPoint="0,0" EndPoint="0,1">
-                    <GradientStop Color="#660D1016" Offset="0" />
-                    <GradientStop Color="#99090B10" Offset="1" />
+                    <GradientStop Color="#380D1016" Offset="0" />
+                    <GradientStop Color="#5C090B10" Offset="1" />
                 </LinearGradientBrush>
             </Grid.Background>
             <Border MaxWidth="460"
@@ -294,6 +328,7 @@
                 Margin="0,62,16,142"
                 CornerRadius="16"
                 Background="{StaticResource GlassSurfaceStrongBrush}"
+                BackgroundSizing="OuterBorderEdge"
                 BorderBrush="{StaticResource GlassBorderBrush}"
                 BorderThickness="1"
                 Visibility="Collapsed">
@@ -538,8 +573,9 @@
                 MaxWidth="860"
                 Margin="24,0,24,20"
                 CornerRadius="20"
-                Background="#D40C0E14"
-                BorderBrush="#16FFFFFF"
+                Background="#780C0E14"
+                BackgroundSizing="OuterBorderEdge"
+                BorderBrush="#1EFFFFFF"
                 BorderThickness="1">
             <Grid>
                 <Grid x:Name="PlayerBarContent" Padding="22,14,22,16" RowSpacing="8">

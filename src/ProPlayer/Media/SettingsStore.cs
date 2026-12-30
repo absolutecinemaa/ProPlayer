@@ -38,6 +38,7 @@ public sealed class AppSettings
     public bool ShowMarkerButton { get; set; } = true;
     public bool ShowScreenshotButton { get; set; } = true;
     public bool ShowFullscreenButton { get; set; } = true;
+    public bool ShowAudioWaveform { get; set; } = true;
 }
 
 /// <summary>

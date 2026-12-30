@@ -138,6 +138,29 @@ internal static unsafe class FfShim
     [DllImport(Dll, CallingConvention = CallingConvention.Cdecl)]
     public static extern int ffp_has_video(IntPtr h);
 
+    [DllImport(Dll, CallingConvention = CallingConvention.Cdecl)]
+    public static extern int ffp_read_attached_pic(
+        [MarshalAs(UnmanagedType.LPUTF8Str)] string path, IntPtr output, int maxBytes);
+
+    public static unsafe byte[]? ReadAttachedPic(string path)
+    {
+        try
+        {
+            int size = ffp_read_attached_pic(path, IntPtr.Zero, 0);
+            if (size <= 0 || size > 32 * 1024 * 1024) return null;
+            byte[] buf = new byte[size];
+            fixed (byte* p = buf)
+            {
+                int copied = ffp_read_attached_pic(path, (IntPtr)p, size);
+                return copied > 0 ? buf : null;
+            }
+        }
+        catch
+        {
+            return null;
+        }
+    }
+
     public static string ErrorText(IntPtr h)
     {
         var p = ffp_last_error(h);

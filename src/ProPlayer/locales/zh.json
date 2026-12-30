@@ -195,6 +195,7 @@
   "settings.btn.marker": "标记",
   "settings.btn.screenshot": "截图",
   "settings.btn.fullscreen": "全屏",
+  "settings.show_waveform": "显示音频波形",
   "settings.diagnosticsHeader": "诊断与错误报告",
   "settings.copyLog": "复制日志",
   "settings.openLogFolder": "打开文件夹",

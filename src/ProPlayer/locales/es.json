@@ -195,6 +195,7 @@
   "settings.btn.marker": "Marcadores",
   "settings.btn.screenshot": "Captura",
   "settings.btn.fullscreen": "Pantalla completa",
+  "settings.show_waveform": "Mostrar forma de onda de audio",
   "settings.diagnosticsHeader": "Diagnóstico e informes",
   "settings.copyLog": "Copiar registro",
   "settings.openLogFolder": "Abrir carpeta",

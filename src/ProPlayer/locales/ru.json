@@ -195,6 +195,7 @@
   "settings.btn.marker": "Метки",
   "settings.btn.screenshot": "Скриншот",
   "settings.btn.fullscreen": "Полный экран",
+  "settings.show_waveform": "Показывать волну (waveform) для аудио",
   "settings.diagnosticsHeader": "Диагностика и багрепорты",
   "settings.copyLog": "Копировать лог",
   "settings.openLogFolder": "Открыть папку",

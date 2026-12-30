@@ -49,7 +49,7 @@ internal static class WindowBlur
         var accent = new AccentPolicy
         {
             AccentState = ACCENT_ENABLE_ACRYLICBLURBEHIND,
-            AccentFlags = ACCENT_FLAG_DRAW_ALL_BORDERS,
+            AccentFlags = 0, // Do not draw DWM accent borders (avoids thick black frame on Win10)
             GradientColor = (a << 24) | (b << 16) | (g << 8) | r,
         };
 
