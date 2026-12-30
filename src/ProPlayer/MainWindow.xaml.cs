@@ -2242,10 +2242,16 @@ public sealed partial class MainWindow : Window
                 PlayerBar.MaxWidth = 560;
 
             bool multi = _photoList.Count > 1;
-            PrevButton.Visibility = multi ? Visibility.Visible : Visibility.Collapsed;
-            NextButton.Visibility = multi ? Visibility.Visible : Visibility.Collapsed;
-            PhotoCounter.Visibility = multi ? Visibility.Visible : Visibility.Collapsed;
-            PhotoCounter.Text = $"{_photoIndex + 1} / {_photoList.Count}";
+            int totalPhotos = Math.Max(1, _photoList.Count);
+            PrevButton.Visibility = Visibility.Visible;
+            NextButton.Visibility = Visibility.Visible;
+            PhotoCounter.Visibility = Visibility.Visible;
+            PrevButton.IsEnabled = multi;
+            NextButton.IsEnabled = multi;
+            PrevButton.Opacity = multi ? 1.0 : 0.35;
+            NextButton.Opacity = multi ? 1.0 : 0.35;
+            PhotoCounter.Opacity = multi ? 1.0 : 0.48;
+            PhotoCounter.Text = $"{_photoIndex + 1} / {totalPhotos}";
 
             UpdatePhotoFilmstrip();
 
@@ -2299,10 +2305,16 @@ public sealed partial class MainWindow : Window
                         _photoList = siblings;
                         _photoIndex = idx;
                         bool multiNow = _photoList.Count > 1;
-                        PrevButton.Visibility = multiNow ? Visibility.Visible : Visibility.Collapsed;
-                        NextButton.Visibility = multiNow ? Visibility.Visible : Visibility.Collapsed;
-                        PhotoCounter.Visibility = multiNow ? Visibility.Visible : Visibility.Collapsed;
-                        PhotoCounter.Text = $"{_photoIndex + 1} / {_photoList.Count}";
+                        int totalNow = Math.Max(1, _photoList.Count);
+                        PrevButton.Visibility = Visibility.Visible;
+                        NextButton.Visibility = Visibility.Visible;
+                        PhotoCounter.Visibility = Visibility.Visible;
+                        PrevButton.IsEnabled = multiNow;
+                        NextButton.IsEnabled = multiNow;
+                        PrevButton.Opacity = multiNow ? 1.0 : 0.35;
+                        NextButton.Opacity = multiNow ? 1.0 : 0.35;
+                        PhotoCounter.Opacity = multiNow ? 1.0 : 0.48;
+                        PhotoCounter.Text = $"{_photoIndex + 1} / {totalNow}";
                         UpdatePhotoFilmstrip();
                         ImageLoader.PrefetchNeighbors(_photoList, _photoIndex, profile.PhotoPrefetchRadius, slowSource: true);
                     }
