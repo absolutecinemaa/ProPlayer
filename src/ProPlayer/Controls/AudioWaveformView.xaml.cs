@@ -6,6 +6,7 @@ using Microsoft.UI.Xaml;
 using Microsoft.UI.Xaml.Controls;
 using Microsoft.UI.Xaml.Input;
 using Microsoft.UI.Xaml.Media.Imaging;
+using ProPlayer.Media;
 
 namespace ProPlayer.Controls;
 
@@ -57,6 +58,9 @@ public sealed partial class AudioWaveformView : UserControl
     private double _targetWindowSeconds = DefaultWindowSeconds;
     private double _lastRenderedPos = double.NaN;
     private bool _dirty = true;
+
+    private readonly record struct WaveformMarker(double TimeSeconds, byte R, byte G, byte B);
+    private WaveformMarker[] _markers = Array.Empty<WaveformMarker>();
 
     private bool _isScrubbing;
     private bool _isPointerOver;
@@ -138,6 +142,40 @@ public sealed partial class AudioWaveformView : UserControl
     /// Updates the centered playback position in seconds. Ignored while scrubbing and
     /// skips rendering when visual displacement is below a sub-pixel threshold.
     /// </summary>
+    public void SetMarkers(IReadOnlyList<Marker>? markers)
+    {
+        if (markers is null || markers.Count == 0)
+        {
+            if (_markers.Length == 0) return;
+            _markers = Array.Empty<WaveformMarker>();
+            _dirty = true;
+            Render();
+            return;
+        }
+
+        var arr = new WaveformMarker[markers.Count];
+        for (int i = 0; i < markers.Count; i++)
+        {
+            var m = markers[i];
+            var (r, g, b) = MarkerRgb(m.Color);
+            arr[i] = new WaveformMarker(m.TimeUs / 1_000_000.0, r, g, b);
+        }
+        _markers = arr;
+        _dirty = true;
+        Render();
+    }
+
+    private static (byte R, byte G, byte B) MarkerRgb(MarkerColor color) => color switch
+    {
+        MarkerColor.Blue => (0x64, 0xB5, 0xF6),
+        MarkerColor.Green => (0x66, 0xBB, 0x6A),
+        MarkerColor.Yellow => (0xF5, 0xC5, 0x42),
+        MarkerColor.Orange => (0xFF, 0xA7, 0x26),
+        MarkerColor.Red => (0xEF, 0x53, 0x50),
+        MarkerColor.Purple => (0xBA, 0x68, 0xC8),
+        _ => (0xF5, 0xC5, 0x42),
+    };
+
     public void SetPosition(double seconds)
     {
         if (_isScrubbing) return;
@@ -201,6 +239,7 @@ public sealed partial class AudioWaveformView : UserControl
 
         _peaks = Array.Empty<float>();
         _validCount = 0;
+        _markers = Array.Empty<WaveformMarker>();
         _durationSeconds = 0.0;
         _positionSeconds = 0.0;
         _scrubSeconds = 0.0;
@@ -630,7 +669,78 @@ public sealed partial class AudioWaveformView : UserControl
             }
         }
 
+        // Draw markers in the visible time window as colored vertical lines + top dot.
+        if (_markers.Length > 0)
+        {
+            int lineW = Math.Max(2, (int)Math.Round(1.75 * _renderScale));
+            int halfLine = lineW / 2;
+            float dotR = MathF.Max(3f, (float)(3.5 * _renderScale));
+            float dotCy = dotR + (float)(2.0 * _renderScale);
+            int dotY0 = Math.Max(0, (int)MathF.Floor(dotCy - dotR - 1f));
+            int dotY1 = Math.Min(h, (int)MathF.Ceiling(dotCy + dotR + 1f));
+            int lineTop = Math.Min(h, (int)MathF.Ceiling(dotCy + dotR * 0.5f));
+            int lineBot = Math.Max(lineTop, h - Math.Max(2, (int)Math.Round(3.0 * _renderScale)));
+
+            for (int i = 0; i < _markers.Length; i++)
+            {
+                var mk = _markers[i];
+                double mx = centerX + (mk.TimeSeconds - pos) * pxPerSec;
+                if (mx < -dotR - 2 || mx >= w + dotR + 2) continue;
+
+                int ix = (int)Math.Round(mx);
+                int lx0 = Math.Max(0, ix - halfLine);
+                int lx1 = Math.Min(w, lx0 + lineW);
+                for (int y = lineTop; y < lineBot; y++)
+                {
+                    int row = y * w;
+                    for (int x = lx0; x < lx1; x++)
+                    {
+                        float fade = fadeLut[x];
+                        if (fade <= 0.01f) continue;
+                        pixels32[row + x] = AlphaBlendOver(pixels32[row + x], mk.R, mk.G, mk.B, 195, fade);
+                    }
+                }
+
+                int dx0 = Math.Max(0, (int)MathF.Floor((float)mx - dotR - 1f));
+                int dx1 = Math.Min(w, (int)MathF.Ceiling((float)mx + dotR + 1f));
+                for (int y = dotY0; y < dotY1; y++)
+                {
+                    float dy = y - dotCy;
+                    float dySq = dy * dy;
+                    int row = y * w;
+                    for (int x = dx0; x < dx1; x++)
+                    {
+                        float dx = x - (float)mx;
+                        float dist = MathF.Sqrt(dx * dx + dySq) - dotR;
+                        float cov = Math.Clamp(0.5f - dist, 0f, 1f);
+                        if (cov <= 0.001f) continue;
+                        float fade = fadeLut[x] * cov;
+                        pixels32[row + x] = AlphaBlendOver(pixels32[row + x], mk.R, mk.G, mk.B, 250, fade);
+                    }
+                }
+            }
+        }
+
         PresentBitmap(pos);
+    }
+
+    private static uint AlphaBlendOver(uint dstPremul, byte sr, byte sg, byte sb, byte sa, float mul)
+    {
+        float a = (sa / 255f) * mul;
+        if (a <= 0.001f) return dstPremul;
+        if (a >= 0.999f) return PackPremulBgra(sr, sg, sb, 255, 1f);
+
+        float invA = 1f - a;
+        float db = dstPremul & 0xFFu;
+        float dg = (dstPremul >> 8) & 0xFFu;
+        float dr = (dstPremul >> 16) & 0xFFu;
+        float da = (dstPremul >> 24) & 0xFFu;
+
+        uint outA = (uint)Math.Clamp((int)MathF.Round(a * 255f + da * invA), 0, 255);
+        uint outR = (uint)Math.Clamp((int)MathF.Round(sr * a + dr * invA), 0, (int)outA);
+        uint outG = (uint)Math.Clamp((int)MathF.Round(sg * a + dg * invA), 0, (int)outA);
+        uint outB = (uint)Math.Clamp((int)MathF.Round(sb * a + db * invA), 0, (int)outA);
+        return outB | (outG << 8) | (outR << 16) | (outA << 24);
     }
 
     private void PresentBitmap(double renderedPos)

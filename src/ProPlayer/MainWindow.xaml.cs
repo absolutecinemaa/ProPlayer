@@ -257,6 +257,9 @@ public sealed partial class MainWindow : Window
     private Visual? _topScrimVisual;
     private Visual? _playerBarVisual;
     private Visual? _subtitleVisual;
+    private Visual? _videoWaveformVisual;
+    private bool _videoWaveformEnabled;
+    private bool _captionButtonsVisible = true;
     private Visual? _drawerVisual;
     private Visual? _playButtonVisual;
     private bool _playButtonHovered;
@@ -302,8 +305,15 @@ public sealed partial class MainWindow : Window
     private int _drawerGen;
     private int _thumbGen;
 
-    public MainWindow(string? initialFile = null, bool enableWarmStart = false)
+    private readonly bool _isPhotoWindow;
+    private long _lastProgrammaticMoveTick;
+    private DispatcherQueueTimer? _boundsSaveTimer;
+    private SavedWindowBounds? _pendingSavedBounds;
+    private bool _pendingSavedIsPhoto;
+
+    public MainWindow(string? initialFile = null, bool enableWarmStart = false, bool isPhotoWindow = false)
     {
+        _isPhotoWindow = isPhotoWindow;
         InitializeComponent();
         _ = enableWarmStart;
 
@@ -315,11 +325,18 @@ public sealed partial class MainWindow : Window
         _volume = Math.Clamp(_settings.Volume, 0f, 3f);
         _timeMode = _settings.TimeMode;
 
-        Title = "ProPlayer";
+        Title = _isPhotoWindow ? "ProPlayer — Photo" : "ProPlayer";
         ExtendsContentIntoTitleBar = true;
         SetTitleBar(TopBar);
 
         var hwnd = WinRT.Interop.WindowNative.GetWindowHandle(this);
+        if (_isPhotoWindow)
+        {
+            TryConfigurePhotoTaskbarIdentity(hwnd);
+            string photoIco = System.IO.Path.Combine(AppContext.BaseDirectory, "icons", "file_photo.ico");
+            if (File.Exists(photoIco))
+                try { AppWindow.SetIcon(photoIco); } catch { }
+        }
         _taskbar = new TaskbarStatusService(hwnd);
         _smtc = new SmtcService(hwnd, DispatcherQueue);
         _smtc.PlayRequested += (_, _) => { if (HasActiveMedia && !IsAnyPlaying) TogglePlay(); };
@@ -381,8 +398,10 @@ public sealed partial class MainWindow : Window
         {
             EmptyState.Visibility = Visibility.Collapsed;
             string ext = System.IO.Path.GetExtension(initialFile).ToLowerInvariant();
-            if (ext is ".mp3" or ".flac" or ".wav" or ".m4a" or ".ogg" or ".opus" or ".aac" or ".wma" or ".alac" or ".aiff" or ".aif")
-                ApplyFixedWindowSize(780, 390);
+            if (SiblingAudioExtensions.Contains(ext))
+                ApplyAudioWindowBounds(780, 390);
+            else if (_isPhotoWindow && _settings.PhotoWindowBounds is { } pb && IsValidSavedBounds(pb))
+                MoveAndResizeProgrammatic(pb);
             else
                 ApplyWindowSize(16.0 / 9.0);
         }
@@ -390,6 +409,8 @@ public sealed partial class MainWindow : Window
         {
             ApplyWindowSize(16.0 / 9.0);
         }
+        _boundsSaveTimer = CreateTimer(TimeSpan.FromMilliseconds(450), FlushPendingWindowBounds);
+        AppWindow.Changed += OnAppWindowChanged;
         ApplyBarStyle(_barStyle);
         ApplyBottomBarButtonVisibility();
 
@@ -543,6 +564,20 @@ public sealed partial class MainWindow : Window
             ScheduleHide();
         };
 
+        VideoWaveformView.ScrubMoved += sec =>
+        {
+            if (!HasActiveMedia) return;
+            double us = sec * 1_000_000.0;
+            CurrentTime.Text = FormatClock(us);
+            TotalTime.Text = FormatRightTime(us, ActiveDurationUs);
+            Timeline.PositionSeconds = sec;
+        };
+        VideoWaveformView.SeekRequested += sec =>
+        {
+            if (HasActiveMedia)
+                DoSeek(sec * 1_000_000.0);
+        };
+
         VolumeBar.VolumeChanged += OnVolumeBarChanged;
 
         _speedPresetButtons = new[]
@@ -677,6 +712,7 @@ public sealed partial class MainWindow : Window
         _topScrimVisual = PrepareTranslationVisual(TopScrim);
         _playerBarVisual = PrepareTranslationVisual(PlayerBar);
         _subtitleVisual = PrepareTranslationVisual(SubtitleBox);
+        _videoWaveformVisual = PrepareTranslationVisual(VideoWaveformBox);
         _drawerVisual = PrepareTranslationVisual(SideDrawer);
         _playButtonVisual = ElementCompositionPreview.GetElementVisual(PlayButton);
         _hudVisual = ElementCompositionPreview.GetElementVisual(CenterHud);
@@ -827,6 +863,8 @@ public sealed partial class MainWindow : Window
 
         if (_mediaOpen && !_isPhoto && _player is not null && !_player.Info.HasVideo)
             WaveformView.TickAnimation(dt);
+        if (_mediaOpen && !_isPhoto && VideoWaveformBox.Visibility == Visibility.Visible)
+            VideoWaveformView.TickAnimation(dt);
 
         if (_renderer is not null)
         {
@@ -942,6 +980,8 @@ public sealed partial class MainWindow : Window
             UpdateSubtitle(pos);
             if (!_isPhoto && !_player.Info.HasVideo)
                 WaveformView.SetPosition(pos / 1_000_000.0);
+            if (!_isPhoto && VideoWaveformBox.Visibility == Visibility.Visible)
+                VideoWaveformView.SetPosition(pos / 1_000_000.0);
         }
 
         _renderer?.Render();
@@ -1019,6 +1059,28 @@ public sealed partial class MainWindow : Window
         // stay 100% locked with zero DWM/SwapChain 1-frame phase lag.
         GlassRegion hudRegion = default;
 
+        GlassRegion waveformRegion = default;
+        if (VideoWaveformBox.Visibility == Visibility.Visible && VideoWaveformBox.ActualWidth > 0 && VideoWaveformBox.ActualHeight > 0)
+        {
+            try
+            {
+                var pt = VideoWaveformBox.TransformToVisual(VideoPanel).TransformPoint(new Point(0, 0));
+                float waveShiftY = _chromeOpacity * (_barStyle == PlayerBarStyle.Floating ? SubtitleOffsetFloating : SubtitleOffsetFullWidth);
+                waveformRegion = new GlassRegion(
+                    (float)(pt.X * scaleX),
+                    (float)((pt.Y + waveShiftY) * scaleY),
+                    (float)(VideoWaveformBox.ActualWidth * scaleX),
+                    (float)(VideoWaveformBox.ActualHeight * scaleY),
+                    (float)(16.0 * scaleX),
+                    1f,
+                    ShadowStrength: 0.45f);
+            }
+            catch
+            {
+                waveformRegion = default;
+            }
+        }
+
         if (_barStyle == PlayerBarStyle.Floating)
         {
             GlassRegion barRegion = default;
@@ -1043,13 +1105,13 @@ public sealed partial class MainWindow : Window
             }
 
             _renderer.SetChromeBlur(0, 0, 0f);
-            _renderer.SetGlassRegions(barRegion, drawerRegion, topPillRegion, hudRegion);
+            _renderer.SetGlassRegions(barRegion, drawerRegion, topPillRegion, hudRegion, waveformRegion);
         }
         else
         {
             int bottomPx = _chromeOpacity > 0.001f ? (int)Math.Round(PlayerBar.ActualHeight * scaleY) : 0;
             _renderer.SetChromeBlur(0, bottomPx, _chromeOpacity);
-            _renderer.SetGlassRegions(default, drawerRegion, topPillRegion, hudRegion);
+            _renderer.SetGlassRegions(default, drawerRegion, topPillRegion, hudRegion, waveformRegion);
         }
     }
 
@@ -1156,7 +1218,7 @@ public sealed partial class MainWindow : Window
     private void UpdateTimeUi(double posUs)
     {
         double totalUs = ActiveDurationUs;
-        if (!Timeline.IsScrubbing && !WaveformView.IsScrubbing)
+        if (!Timeline.IsScrubbing && !WaveformView.IsScrubbing && !VideoWaveformView.IsScrubbing)
         {
             CurrentTime.Text = FormatClock(posUs);
             TotalTime.Text = FormatRightTime(posUs, totalUs);
@@ -1260,6 +1322,7 @@ public sealed partial class MainWindow : Window
             : GetBrush("GlassSurfaceStrongBrush", Color.FromArgb(0xAD, 0x0C, 0x0E, 0x14));
         bool useGpuGlass = !_settings.SolidFillUi && _mediaOpen && VideoPanel.Visibility == Visibility.Visible;
         TitleButton.Background = useGpuGlass ? FloatingBarBrush : SolidFillBarBrush;
+        VideoWaveformBox.Background = _settings.SolidFillUi ? SolidFillBarBrush : FloatingBarBrush;
         CenterHud.Background = _settings.SolidFillUi
             ? SolidFillBarBrush
             : new SolidColorBrush(Color.FromArgb(0xC8, 0x09, 0x0B, 0x10));
@@ -1283,24 +1346,36 @@ public sealed partial class MainWindow : Window
         StepForwardButton.Visibility = allowMediaButtons && _settings.ShowStepButtons ? Visibility.Visible : Visibility.Collapsed;
         LoopButton.Visibility = allowMediaButtons && _settings.ShowLoopButton && w >= 540 ? Visibility.Visible : Visibility.Collapsed;
         SpeedButton.Visibility = allowMediaButtons && _settings.ShowSpeedButton && w >= 520 ? Visibility.Visible : Visibility.Collapsed;
-        MarkerButton.Visibility = allowMediaButtons && isVideo && _settings.ShowMarkerButton && w >= 600 ? Visibility.Visible : Visibility.Collapsed;
+        MarkerButton.Visibility = allowMediaButtons && _mediaOpen && _settings.ShowMarkerButton && w >= 540 ? Visibility.Visible : Visibility.Collapsed;
         ScreenshotButton.Visibility = canScreenshot && _settings.ShowScreenshotButton && w >= 560 ? Visibility.Visible : Visibility.Collapsed;
         FullscreenButton.Visibility = _settings.ShowFullscreenButton ? Visibility.Visible : Visibility.Collapsed;
         VolumeBar.Visibility = !_isPhoto && w >= 680 ? Visibility.Visible : Visibility.Collapsed;
         WaveformView.Visibility = _settings.ShowAudioWaveform ? Visibility.Visible : Visibility.Collapsed;
+        VideoWaveformBox.Width = Math.Clamp(w - 80, 320, 680);
+        UpdateTitleMarquee();
     }
 
     private void UpdateSubtitleShift(bool animate)
     {
-        if (_subtitleVisual is null) return;
-        float targetY = _chromeVisible
+        float baseY = _chromeVisible
             ? (_barStyle == PlayerBarStyle.Floating ? SubtitleOffsetFloating : SubtitleOffsetFullWidth)
             : 0f;
 
+        if (_videoWaveformVisual is not null)
+        {
+            if (animate)
+                AnimateScalar(_videoWaveformVisual, "Translation.Y", baseY, 200);
+            else
+                _videoWaveformVisual.Properties.InsertVector3("Translation", new Vector3(0f, baseY, 0f));
+        }
+
+        if (_subtitleVisual is null) return;
+        float subY = baseY + (VideoWaveformBox.Visibility == Visibility.Visible ? -84f : 0f);
+
         if (animate)
-            AnimateScalar(_subtitleVisual, "Translation.Y", targetY, 200);
+            AnimateScalar(_subtitleVisual, "Translation.Y", subY, 200);
         else
-            _subtitleVisual.Properties.InsertVector3("Translation", new Vector3(0f, targetY, 0f));
+            _subtitleVisual.Properties.InsertVector3("Translation", new Vector3(0f, subY, 0f));
     }
 
     // ====================== drag & drop / opening media ======================
@@ -1393,6 +1468,21 @@ public sealed partial class MainWindow : Window
 
     private void OpenPath(string path)
     {
+        if (App.Instance is not null)
+        {
+            bool targetIsPhoto = ImageLoader.IsImage(path);
+            if (targetIsPhoto && !_isPhotoWindow && _mediaOpen && !_isPhoto)
+            {
+                App.Instance.OpenFileRouted(path);
+                return;
+            }
+            if (!targetIsPhoto && _isPhotoWindow)
+            {
+                App.Instance.OpenFileRouted(path);
+                return;
+            }
+        }
+
         if (BrawSupport.IsBraw(path))
         {
             if (BrawSupport.NeedsSdkInstall(path))
@@ -1482,6 +1572,8 @@ public sealed partial class MainWindow : Window
             ImageLoader.ClearCache();
             DisposeWaveformBuilder();
             WaveformView.Reset();
+            VideoWaveformView.Reset();
+            VideoWaveformBox.Visibility = Visibility.Collapsed;
 
             _player?.Dispose();
             _player = null;
@@ -1674,7 +1766,7 @@ public sealed partial class MainWindow : Window
                     p.Open(path, hardwareDecode, profile.IsSlow, deferAudioInit: true, audioDeviceId: audioDeviceId);
                     long sz = 0;
                     try { sz = new System.IO.FileInfo(path).Length; } catch { }
-                    var mk = p.Info.HasVideo ? MarkerStore.Load(path) : new MarkerFile();
+                    var mk = MarkerStore.Load(path);
                     var sidecarSubs = SubtitleStore.LoadSrt(SubtitleStore.GetSidecarPath(path));
                     return (Player: p, Size: sz, Markers: mk, SidecarSubtitles: sidecarSubs);
                 }
@@ -1694,6 +1786,8 @@ public sealed partial class MainWindow : Window
             ImageLoader.ClearCache();
             DisposeWaveformBuilder();
             WaveformView.Reset();
+            VideoWaveformView.Reset();
+            VideoWaveformBox.Visibility = Visibility.Collapsed;
 
             _brawPlayer?.Dispose();
             _brawPlayer = null;
@@ -1707,7 +1801,7 @@ public sealed partial class MainWindow : Window
             _currentSourceProfile = profile;
             _currentSize = opened.Size;
             _markers = opened.Markers;
-            _markersPath = player.Info.HasVideo ? path : null;
+            _markersPath = path;
             _sidecarSubtitles = opened.SidecarSubtitles;
             _sidecarLabel = "SRT";
             _editingSubtitleIndex = -1;
@@ -1759,7 +1853,7 @@ public sealed partial class MainWindow : Window
                 if (info.HasVideo)
                     ApplyWindowSize((double)info.DisplayWidth / Math.Max(1, info.DisplayHeight));
                 else
-                    ApplyFixedWindowSize(780, 390);
+                    ApplyAudioWindowBounds(780, 390);
                 CompleteInitialActivate();
                 if (info.HasVideo && !Root.IsLoaded) await _rootLoadedTcs.Task;
                 if (ct.IsCancellationRequested || _closing) return;
@@ -1830,34 +1924,35 @@ public sealed partial class MainWindow : Window
                 ApplyWindowSize((double)info.DisplayWidth / Math.Max(1, info.DisplayHeight));
                 SyncTimelineMarkers();
                 RestoreSavedProjectorsIfNeeded();
+                if (_videoWaveformEnabled && info.AudioStreams > 0)
+                {
+                    VideoWaveformBox.Visibility = Visibility.Visible;
+                    StartWaveformBuilder(path, durSec, profile.IsSlow);
+                    UpdateSubtitleShift(animate: false);
+                }
+                else
+                {
+                    VideoWaveformBox.Visibility = Visibility.Collapsed;
+                    UpdateSubtitleShift(animate: false);
+                }
             }
             else
             {
                 VideoPanel.Visibility = Visibility.Collapsed;
                 AudioPlaceholder.Visibility = Visibility.Visible;
-                AudioTitle.Text = System.IO.Path.GetFileNameWithoutExtension(path);
+                VideoWaveformBox.Visibility = Visibility.Collapsed;
                 WaveformView.Visibility = _settings.ShowAudioWaveform ? Visibility.Visible : Visibility.Collapsed;
                 ResetAudioCoverArt();
                 DisposeThumbnailer();
                 _thumbCache.Clear();
                 ThumbImage.Source = null;
                 _thumbWantedUs = -1;
-                ApplyFixedWindowSize(780, 390);
+                ApplyAudioWindowBounds(780, 390);
                 _ = LoadAudioCoverArtAsync(path, cts.Token);
-                _markers = new MarkerFile();
-                _markersPath = null;
-                Timeline.ClearMarkers();
+                SyncTimelineMarkers();
                 SubtitlesButton.Visibility = Visibility.Collapsed;
 
-                var wb = new WaveformBuilder();
-                double fallbackDur = durSec;
-                wb.Updated += (peaks, count, dur) =>
-                {
-                    if (!ReferenceEquals(_waveformBuilder, wb)) return;
-                    WaveformView.SetPeaks(peaks, count, WaveformBuilder.PeaksPerSecond, dur > 0 ? dur : fallbackDur);
-                };
-                _waveformBuilder = wb;
-                wb.Start(path, fallbackDur, DispatcherQueue, profile.IsSlow);
+                StartWaveformBuilder(path, durSec, profile.IsSlow);
             }
 
             ApplyBottomBarButtonVisibility();
@@ -1970,10 +2065,9 @@ public sealed partial class MainWindow : Window
         TitleText.Measure(new Size(double.PositiveInfinity, 30));
         double textW = TitleText.DesiredSize.Width;
         double rootW = Root.ActualWidth > 0 ? Root.ActualWidth : 960;
-        TitleHostPanel.Margin = rootW < 760
-            ? new Thickness(60, 0, 156, 0)
-            : new Thickness(152, 0, 152, 0);
-        double availW = Math.Min(360, Math.Max(90, rootW - 320));
+        double sideMargin = rootW < 440 ? 138 : 148;
+        TitleHostPanel.Margin = new Thickness(sideMargin, 0, sideMargin, 0);
+        double availW = Math.Clamp(rootW - sideMargin * 2 - 58, 64, 360);
         TitleMarqueeHost.MaxWidth = availW;
 
         if (textW <= 0)
@@ -2210,6 +2304,8 @@ public sealed partial class MainWindow : Window
             UpdateWhisperButtonLabel();
             DisposeWaveformBuilder();
             WaveformView.Reset();
+            VideoWaveformView.Reset();
+            VideoWaveformBox.Visibility = Visibility.Collapsed;
             _pendingThumbPath = null;
             _pendingThumbW = 0;
             _pendingThumbH = 0;
@@ -2295,7 +2391,7 @@ public sealed partial class MainWindow : Window
             if (_pendingInitialActivate)
             {
                 if (resizeWindow)
-                    ApplyWindowSize((double)img.Width / Math.Max(1, img.Height));
+                    ApplyPhotoWindowBounds((double)img.Width / Math.Max(1, img.Height));
                 CompleteInitialActivate();
                 if (!Root.IsLoaded) await _rootLoadedTcs.Task;
                 if (ct.IsCancellationRequested || _closing) return;
@@ -2328,7 +2424,7 @@ public sealed partial class MainWindow : Window
 
             UploadPhoto();
             if (resizeWindow)
-                ApplyWindowSize((double)img.Width / Math.Max(1, img.Height));
+                ApplyPhotoWindowBounds((double)img.Width / Math.Max(1, img.Height));
             RestoreSavedProjectorsIfNeeded();
 
             UpdateZoomBadge();
@@ -2341,8 +2437,11 @@ public sealed partial class MainWindow : Window
             Title = $"{name} — ProPlayer";
             TitleChevron.Visibility = Visibility.Visible;
 
-            _smtc.SetMedia(name, $"{_photoW}×{_photoH}", isAudioOnly: false);
-            _smtc.SetPlaybackState(false, hasMedia: false);
+            if (!_isPhotoWindow)
+            {
+                _smtc.SetMedia(name, $"{_photoW}×{_photoH}", isAudioOnly: false);
+                _smtc.SetPlaybackState(false, hasMedia: false);
+            }
             _taskbar?.SetPlaybackState(hasMedia: false, isPlaying: false);
 
             VideoTransportPanel.Visibility = Visibility.Collapsed;
@@ -2884,26 +2983,31 @@ public sealed partial class MainWindow : Window
         StepFolderMedia(1);
     }
 
-    private static readonly HashSet<string> SiblingMediaExtensions = new(StringComparer.OrdinalIgnoreCase)
+    private static readonly HashSet<string> SiblingVideoExtensions = new(StringComparer.OrdinalIgnoreCase)
     {
         ".mp4", ".m4v", ".mov", ".mkv", ".webm", ".avi", ".wmv", ".ts", ".m2ts", ".mts", ".mxf",
         ".mpg", ".mpeg", ".flv", ".3gp", ".ogv", ".vob", ".braw", ".r3d",
+    };
+
+    private static readonly HashSet<string> SiblingAudioExtensions = new(StringComparer.OrdinalIgnoreCase)
+    {
         ".mp3", ".flac", ".wav", ".m4a", ".aac", ".ogg", ".opus", ".wma", ".alac", ".aiff", ".aif",
     };
 
     [DllImport("shlwapi.dll", CharSet = CharSet.Unicode)]
     private static extern int StrCmpLogicalW(string psz1, string psz2);
 
-    private static List<string> ListSiblingMedia(string currentPath)
+    private static List<string> ListSiblingMedia(string currentPath, bool audioOnly)
     {
         var list = new List<string>();
         try
         {
             string? dir = System.IO.Path.GetDirectoryName(currentPath);
             if (string.IsNullOrEmpty(dir) || !Directory.Exists(dir)) return list;
+            var allowed = audioOnly ? SiblingAudioExtensions : SiblingVideoExtensions;
             foreach (string f in Directory.EnumerateFiles(dir))
             {
-                if (SiblingMediaExtensions.Contains(System.IO.Path.GetExtension(f)))
+                if (allowed.Contains(System.IO.Path.GetExtension(f)))
                     list.Add(f);
             }
             ExplorerOrderHelper.SortLikeExplorer(dir, list);
@@ -2915,7 +3019,8 @@ public sealed partial class MainWindow : Window
     private void StepFolderMedia(int delta)
     {
         if (string.IsNullOrEmpty(_currentPath) || _isPhoto) return;
-        var siblings = ListSiblingMedia(_currentPath);
+        bool audioOnly = !ActiveHasVideo;
+        var siblings = ListSiblingMedia(_currentPath, audioOnly);
         if (siblings.Count < 2)
         {
             ShowToast(delta > 0 ? "Это последний файл в папке" : "Это первый файл в папке");
@@ -3852,15 +3957,23 @@ public sealed partial class MainWindow : Window
     {
         double durUs = ActiveDurationUs;
         if (!HasActiveMedia || durUs <= 0)
+        {
             Timeline.ClearMarkers();
+            WaveformView.SetMarkers(null);
+            VideoWaveformView.SetMarkers(null);
+        }
         else
+        {
             Timeline.SetMarkers(_markers.Markers, (long)durUs);
+            WaveformView.SetMarkers(_markers.Markers);
+            VideoWaveformView.SetMarkers(_markers.Markers);
+        }
     }
 
     private void OnMarkerFlyoutOpening(object sender, object e)
     {
         MarkerFlyout.Items.Clear();
-        if (!HasActiveMedia || _isPhoto || !ActiveHasVideo) return;
+        if (!HasActiveMedia || _isPhoto) return;
 
         foreach (MarkerColor color in Enum.GetValues<MarkerColor>())
         {
@@ -3969,7 +4082,7 @@ public sealed partial class MainWindow : Window
 
     private void AddMarker(MarkerColor color, string note, bool withHud = false)
     {
-        if (!HasActiveMedia || _markersPath is null || _isPhoto || !ActiveHasVideo) return;
+        if (!HasActiveMedia || _markersPath is null || _isPhoto) return;
         long timeUs = (long)Math.Max(0, ActivePositionUs);
         _markers.Markers.Add(new Marker { TimeUs = timeUs, Color = color, Note = note ?? "" });
         MarkerStore.Save(_markersPath, _markers);
@@ -4124,6 +4237,18 @@ public sealed partial class MainWindow : Window
         lutSub.Items.Add(loadCubeItem);
 
         VideoContextFlyout.Items.Add(lutSub);
+
+        if (!_isPhoto && ActiveHasVideo && ActiveMediaInfo is { AudioStreams: > 0 })
+        {
+            var waveformToggle = new ToggleMenuFlyoutItem
+            {
+                Text = Loc.T("context.audio_waveform"),
+                IsChecked = _videoWaveformEnabled,
+            };
+            waveformToggle.Click += (_, _) => ToggleVideoWaveform();
+            VideoContextFlyout.Items.Add(waveformToggle);
+        }
+
         VideoContextFlyout.Items.Add(new MenuFlyoutSeparator());
 
         var infoItem = new MenuFlyoutItem { Text = Loc.T("context.file_info") };
@@ -4436,6 +4561,12 @@ public sealed partial class MainWindow : Window
             }
             Add(Loc.T("info.audio"), info.AudioStreams > 0 ? Loc.T("info.audio_tracks_count", info.AudioStreams) : Loc.T("info.audio_none"));
             Add(Loc.T("info.duration"), FormatClock(info.DurationUs), mono: true);
+            if (_currentSize > 0 && info.DurationUs > 0)
+            {
+                double kbps = (_currentSize * 8.0) / (info.DurationUs / 1_000_000.0) / 1000.0;
+                string bitrateText = kbps >= 1000.0 ? $"{kbps / 1000.0:0.##} Mbps" : $"{kbps:0} kbps";
+                Add(Loc.T("info.bitrate"), bitrateText, mono: true);
+            }
         }
 
         if (_activeLut is not null)
@@ -4487,13 +4618,214 @@ public sealed partial class MainWindow : Window
         Grid.SetRow(pathRow, row); Grid.SetColumn(pathRow, 1);
         DrawerInfoGrid.Children.Add(pathLabel);
         DrawerInfoGrid.Children.Add(pathRow);
+        row++;
+
+        var metaHost = new StackPanel { Spacing = 8, Margin = new Thickness(0, 10, 0, 0) };
+        DrawerInfoGrid.RowDefinitions.Add(new RowDefinition { Height = GridLength.Auto });
+        Grid.SetRow(metaHost, row);
+        Grid.SetColumn(metaHost, 0);
+        Grid.SetColumnSpan(metaHost, 2);
+        DrawerInfoGrid.Children.Add(metaHost);
+
+        MediaMetadataKind metaKind = _isPhoto
+            ? MediaMetadataKind.Image
+            : (ActiveHasVideo ? MediaMetadataKind.Video : MediaMetadataKind.Audio);
+        _ = PopulateDrawerMetadataAsync(fullPath, metaKind, metaHost);
+    }
+
+    private async Task PopulateDrawerMetadataAsync(string path, MediaMetadataKind kind, StackPanel host)
+    {
+        var meta = await MediaMetadataService.LoadAsync(path, kind);
+        if (_closing || !string.Equals(_currentPath, path, StringComparison.OrdinalIgnoreCase))
+            return;
+
+        host.Children.Clear();
+
+        var dimBrush = GetBrush("PlayerTextDim", Color.FromArgb(255, 126, 135, 150));
+        var valueBrush = GetBrush("PlayerText", Color.FromArgb(255, 244, 246, 250));
+        var starActiveBrush = new SolidColorBrush(Color.FromArgb(255, 0xF5, 0xC5, 0x42));
+        var starIdleBrush = new SolidColorBrush(Color.FromArgb(120, 0x8E, 0x97, 0xA6));
+
+        host.Children.Add(new Border
+        {
+            Height = 1,
+            Background = new SolidColorBrush(Color.FromArgb(0x1C, 0xFF, 0xFF, 0xFF)),
+            Margin = new Thickness(0, 0, 0, 2),
+        });
+
+        host.Children.Add(new TextBlock
+        {
+            Text = Loc.T("info.metadata_section"),
+            FontSize = 10.5,
+            FontWeight = FontWeights.SemiBold,
+            CharacterSpacing = 60,
+            Foreground = dimBrush,
+        });
+
+        // Rating row (1..5 interactive stars)
+        int currentStars = meta.RatingStars;
+        var starRow = new Grid { ColumnSpacing = 6 };
+        starRow.ColumnDefinitions.Add(new ColumnDefinition { Width = new GridLength(82) });
+        starRow.ColumnDefinitions.Add(new ColumnDefinition { Width = new GridLength(1, GridUnitType.Star) });
+        starRow.Children.Add(new TextBlock
+        {
+            Text = Loc.T("info.rating"),
+            Foreground = dimBrush,
+            FontSize = 11.5,
+            VerticalAlignment = VerticalAlignment.Center,
+        });
+
+        var starsPanel = new StackPanel { Orientation = Orientation.Horizontal, Spacing = 2, VerticalAlignment = VerticalAlignment.Center };
+        var starIcons = new FontIcon[5];
+        void RefreshStars()
+        {
+            for (int i = 0; i < 5; i++)
+            {
+                bool filled = i < currentStars;
+                starIcons[i].Glyph = filled ? "\uE735" : "\uE734";
+                starIcons[i].Foreground = filled ? starActiveBrush : starIdleBrush;
+            }
+        }
+
+        var titleBox = new TextBox
+        {
+            Text = meta.Title,
+            PlaceholderText = Loc.T("info.title_placeholder"),
+            FontSize = 12,
+            MinHeight = 30,
+            Padding = new Thickness(8, 5, 8, 5),
+            CornerRadius = new CornerRadius(8),
+            IsEnabled = meta.CanEdit,
+        };
+        ApplyMonochromeResources(titleBox.Resources);
+
+        var artistBox = new TextBox
+        {
+            Text = meta.Artist,
+            PlaceholderText = Loc.T("info.artist_placeholder"),
+            FontSize = 12,
+            MinHeight = 30,
+            Padding = new Thickness(8, 5, 8, 5),
+            CornerRadius = new CornerRadius(8),
+            IsEnabled = meta.CanEdit,
+        };
+        ApplyMonochromeResources(artistBox.Resources);
+
+        async Task SaveMetaAsync()
+        {
+            if (!meta.CanEdit) return;
+            var (ok, err) = await MediaMetadataService.SaveAsync(path, kind, currentStars, titleBox.Text, artistBox.Text);
+            if (_closing) return;
+            if (ok)
+                ShowToast(Loc.T("info.meta_saved"));
+            else
+                ShowToast(Loc.T("info.meta_save_failed"));
+        }
+
+        for (int i = 0; i < 5; i++)
+        {
+            int starVal = i + 1;
+            var icon = new FontIcon { FontSize = 15 };
+            starIcons[i] = icon;
+            var btn = new Button
+            {
+                Width = 26,
+                Height = 26,
+                MinWidth = 0,
+                MinHeight = 0,
+                Padding = new Thickness(0),
+                CornerRadius = new CornerRadius(6),
+                Background = TransparentBrush,
+                BorderThickness = new Thickness(0),
+                Content = icon,
+                IsEnabled = meta.CanEdit,
+            };
+            btn.Click += (_, _) =>
+            {
+                currentStars = currentStars == starVal ? 0 : starVal;
+                RefreshStars();
+                _ = SaveMetaAsync();
+            };
+            starsPanel.Children.Add(btn);
+        }
+        RefreshStars();
+        Grid.SetColumn(starsPanel, 1);
+        starRow.Children.Add(starsPanel);
+        host.Children.Add(starRow);
+
+        // Editable Title
+        var titleRow = new Grid { ColumnSpacing = 6 };
+        titleRow.ColumnDefinitions.Add(new ColumnDefinition { Width = new GridLength(82) });
+        titleRow.ColumnDefinitions.Add(new ColumnDefinition { Width = new GridLength(1, GridUnitType.Star) });
+        titleRow.Children.Add(new TextBlock
+        {
+            Text = Loc.T("info.title"),
+            Foreground = dimBrush,
+            FontSize = 11.5,
+            VerticalAlignment = VerticalAlignment.Center,
+        });
+        Grid.SetColumn(titleBox, 1);
+        titleRow.Children.Add(titleBox);
+        host.Children.Add(titleRow);
+
+        // Editable Artist / Author
+        var artistRow = new Grid { ColumnSpacing = 6 };
+        artistRow.ColumnDefinitions.Add(new ColumnDefinition { Width = new GridLength(82) });
+        artistRow.ColumnDefinitions.Add(new ColumnDefinition { Width = new GridLength(1, GridUnitType.Star) });
+        artistRow.Children.Add(new TextBlock
+        {
+            Text = Loc.T("info.artist"),
+            Foreground = dimBrush,
+            FontSize = 11.5,
+            VerticalAlignment = VerticalAlignment.Center,
+        });
+        Grid.SetColumn(artistBox, 1);
+        artistRow.Children.Add(artistBox);
+        host.Children.Add(artistRow);
+
+        if (meta.CanEdit)
+        {
+            var saveBtn = new Button
+            {
+                Content = Loc.T("info.save_meta"),
+                HorizontalAlignment = HorizontalAlignment.Right,
+                Padding = new Thickness(12, 5, 12, 5),
+                CornerRadius = new CornerRadius(12),
+                FontSize = 11.5,
+                Style = (Style)Application.Current.Resources["GlassPillButtonStyle"],
+            };
+            saveBtn.Click += (_, _) => _ = SaveMetaAsync();
+            host.Children.Add(saveBtn);
+        }
+
+        // Additional read-only tags
+        void AddExtra(string label, string val)
+        {
+            if (string.IsNullOrWhiteSpace(val)) return;
+            var g = new Grid { ColumnSpacing = 6 };
+            g.ColumnDefinitions.Add(new ColumnDefinition { Width = new GridLength(82) });
+            g.ColumnDefinitions.Add(new ColumnDefinition { Width = new GridLength(1, GridUnitType.Star) });
+            g.Children.Add(new TextBlock { Text = label, Foreground = dimBrush, FontSize = 11.5 });
+            var tb = new TextBlock { Text = val, Foreground = valueBrush, FontSize = 11.5, TextWrapping = TextWrapping.Wrap };
+            Grid.SetColumn(tb, 1);
+            g.Children.Add(tb);
+            host.Children.Add(g);
+        }
+
+        AddExtra(Loc.T("info.album"), meta.Album);
+        if (meta.Year > 0) AddExtra(Loc.T("info.year"), meta.Year.ToString());
+        AddExtra(Loc.T("info.genre"), meta.Genre);
+        AddExtra(Loc.T("info.camera"), meta.CameraModel);
+        if (meta.DateTaken.HasValue) AddExtra(Loc.T("info.date_taken"), meta.DateTaken.Value.LocalDateTime.ToString("yyyy-MM-dd HH:mm"));
+        if (meta.CreatedTime.HasValue) AddExtra(Loc.T("info.created"), meta.CreatedTime.Value.ToString("yyyy-MM-dd HH:mm"));
+        if (meta.ModifiedTime.HasValue) AddExtra(Loc.T("info.modified"), meta.ModifiedTime.Value.ToString("yyyy-MM-dd HH:mm"));
     }
 
     private void PopulateDrawerMarkers()
     {
         DrawerMarkersList.Children.Clear();
 
-        bool canAdd = HasActiveMedia && ActiveHasVideo && !_isPhoto && _markersPath is not null;
+        bool canAdd = HasActiveMedia && !_isPhoto && _markersPath is not null;
         MarkerInputRow.Visibility = canAdd ? Visibility.Visible : Visibility.Collapsed;
         DrawerMarkerAddBar.Visibility = canAdd ? Visibility.Visible : Visibility.Collapsed;
         DrawerMarkerAddHint.Visibility = canAdd ? Visibility.Collapsed : Visibility.Visible;
@@ -5616,6 +5948,14 @@ public sealed partial class MainWindow : Window
             e.Handled = true;
             return;
         }
+        if (ctrl && _mediaOpen && !_isPhoto && VideoWaveformBox.Visibility == Visibility.Visible &&
+            IsDescendantOf(e.OriginalSource as DependencyObject, VideoWaveformBox))
+        {
+            VideoWaveformView.AnimateZoomBy(delta > 0 ? 0.78 : 1.28);
+            ShowHud(ZoomInGlyph, Loc.T("toast.seconds_window", VideoWaveformView.TargetWindowSeconds));
+            e.Handled = true;
+            return;
+        }
         if (ctrl && _renderer is not null && VideoPanel.Visibility == Visibility.Visible)
         {
             float factor = delta > 0 ? 1.18f : 1f / 1.18f;
@@ -5689,6 +6029,7 @@ public sealed partial class MainWindow : Window
                 AnimateScalar(_playerBarVisual, "Translation.Y", 0f, 200);
             }
             UpdateSubtitleShift(animate: true);
+            SetCaptionButtonsVisible(true);
         }
 
         TitleHostPanel.IsHitTestVisible = true;
@@ -5734,6 +6075,7 @@ public sealed partial class MainWindow : Window
             AnimateScalar(_playerBarVisual, "Translation.Y", 12f, 200);
         }
         UpdateSubtitleShift(animate: true);
+        SetCaptionButtonsVisible(false);
 
         TitleHostPanel.IsHitTestVisible = false;
         PlayerBar.IsHitTestVisible = false;
@@ -7038,20 +7380,242 @@ public sealed partial class MainWindow : Window
         if (_closing) return;
         bool hasFile = !string.IsNullOrWhiteSpace(path) && File.Exists(path);
 
-        if (AppWindow.Presenter is OverlappedPresenter op && op.State == OverlappedPresenterState.Minimized)
-            op.Restore();
-
-        Activate();
-        SetForegroundWindow(WinRT.Interop.WindowNative.GetWindowHandle(this));
+        BringToForeground();
 
         if (hasFile)
             OpenFile(path!);
     }
 
+    public void BringToForeground()
+    {
+        if (_closing) return;
+        try
+        {
+            if (AppWindow.Presenter is OverlappedPresenter op && op.State == OverlappedPresenterState.Minimized)
+                op.Restore();
+
+            var hwnd = WinRT.Interop.WindowNative.GetWindowHandle(this);
+            ShowWindow(hwnd, 9); // SW_RESTORE
+
+            IntPtr fg = GetForegroundWindow();
+            uint fgThread = fg != IntPtr.Zero ? GetWindowThreadProcessId(fg, out _) : 0;
+            uint myThread = GetCurrentThreadId();
+            bool attached = false;
+            if (fgThread != 0 && fgThread != myThread)
+                attached = AttachThreadInput(myThread, fgThread, true);
+
+            try
+            {
+                // Brief topmost toggle guarantees Z-order promotion even when another app had focus.
+                SetWindowPos(hwnd, new IntPtr(-1), 0, 0, 0, 0, 0x0002 | 0x0001 | 0x0040); // HWND_TOPMOST
+                SetWindowPos(hwnd, new IntPtr(-2), 0, 0, 0, 0, 0x0002 | 0x0001 | 0x0040); // HWND_NOTOPMOST
+                BringWindowToTop(hwnd);
+                SetForegroundWindow(hwnd);
+            }
+            finally
+            {
+                if (attached)
+                    AttachThreadInput(myThread, fgThread, false);
+            }
+
+            Activate();
+        }
+        catch { }
+    }
+
     [DllImport("user32.dll")]
     private static extern bool SetForegroundWindow(IntPtr hWnd);
 
+    [DllImport("user32.dll")]
+    private static extern bool BringWindowToTop(IntPtr hWnd);
+
+    [DllImport("user32.dll")]
+    private static extern IntPtr GetForegroundWindow();
+
+    [DllImport("user32.dll")]
+    private static extern uint GetWindowThreadProcessId(IntPtr hWnd, out uint processId);
+
+    [DllImport("kernel32.dll")]
+    private static extern uint GetCurrentThreadId();
+
+    [DllImport("user32.dll")]
+    private static extern bool AttachThreadInput(uint idAttach, uint idAttachTo, bool fAttach);
+
+    [DllImport("user32.dll")]
+    private static extern bool ShowWindow(IntPtr hWnd, int nCmdShow);
+
+    [DllImport("user32.dll", SetLastError = true)]
+    private static extern bool SetWindowPos(IntPtr hWnd, IntPtr hWndInsertAfter, int x, int y, int cx, int cy, uint uFlags);
+
+    // Give the photo window its own AppUserModelID so Windows Taskbar displays it as a separate icon
+    // (icons\file_photo.ico) instead of merging it with the video/audio player taskbar button.
+    [StructLayout(LayoutKind.Sequential, Pack = 4)]
+    private struct PropertyKey
+    {
+        public Guid fmtid;
+        public uint pid;
+    }
+
+    [StructLayout(LayoutKind.Sequential)]
+    private struct PropVariant
+    {
+        public ushort vt;
+        public ushort wReserved1;
+        public ushort wReserved2;
+        public ushort wReserved3;
+        public IntPtr p;
+        public IntPtr p2;
+    }
+
+    [ComImport, Guid("886D8EEB-8CF2-4446-8D02-CDBA1DBDCF99"), InterfaceType(ComInterfaceType.InterfaceIsIUnknown)]
+    private interface IPropertyStore
+    {
+        int GetCount(out uint cProps);
+        int GetAt(uint iProp, out PropertyKey pkey);
+        int GetValue(ref PropertyKey key, out PropVariant pv);
+        int SetValue(ref PropertyKey key, ref PropVariant pv);
+        int Commit();
+    }
+
+    [DllImport("shell32.dll")]
+    private static extern int SHGetPropertyStoreForWindow(IntPtr hwnd, ref Guid iid, out IPropertyStore propertyStore);
+
+    [DllImport("ole32.dll")]
+    private static extern int PropVariantClear(ref PropVariant pvar);
+
+    private static void TryConfigurePhotoTaskbarIdentity(IntPtr hwnd)
+    {
+        try
+        {
+            var iid = new Guid("886D8EEB-8CF2-4446-8D02-CDBA1DBDCF99");
+            if (SHGetPropertyStoreForWindow(hwnd, ref iid, out var store) != 0 || store is null)
+                return;
+            try
+            {
+                var pkey = new PropertyKey { fmtid = new Guid("9F4C2855-9F79-4B39-A8D0-E1D42DE1D5F3"), pid = 5 };
+                var pv = new PropVariant { vt = 31 /* VT_LPWSTR */, p = Marshal.StringToCoTaskMemUni("ProPlayer.PhotoViewer") };
+                try
+                {
+                    store.SetValue(ref pkey, ref pv);
+                    store.Commit();
+                }
+                finally
+                {
+                    PropVariantClear(ref pv);
+                }
+            }
+            finally
+            {
+                Marshal.ReleaseComObject(store);
+            }
+        }
+        catch { }
+    }
+
     // ====================== window ======================
+
+    private void OnAppWindowChanged(AppWindow sender, AppWindowChangedEventArgs args)
+    {
+        if (_closing || (!args.DidPositionChange && !args.DidSizeChange)) return;
+        if (!_mediaOpen || _fullscreen) return;
+        if (Environment.TickCount64 - _lastProgrammaticMoveTick < 350) return;
+        if (AppWindow.Presenter is not OverlappedPresenter op || op.State != OverlappedPresenterState.Restored) return;
+
+        bool isAudio = !_isPhoto && !ActiveHasVideo;
+        bool isPhoto = _isPhoto;
+        if (!isAudio && !isPhoto) return;
+
+        var pos = AppWindow.Position;
+        var sz = AppWindow.Size;
+        if (sz.Width < 360 || sz.Height < 220) return;
+
+        _pendingSavedBounds = new SavedWindowBounds { X = pos.X, Y = pos.Y, Width = sz.Width, Height = sz.Height };
+        _pendingSavedIsPhoto = isPhoto;
+        _boundsSaveTimer?.Stop();
+        _boundsSaveTimer?.Start();
+    }
+
+    private void FlushPendingWindowBounds()
+    {
+        _boundsSaveTimer?.Stop();
+        if (_pendingSavedBounds is null) return;
+        if (_pendingSavedIsPhoto)
+            _settings.PhotoWindowBounds = _pendingSavedBounds;
+        else
+            _settings.AudioWindowBounds = _pendingSavedBounds;
+        _pendingSavedBounds = null;
+        SettingsStore.Save(_settings);
+    }
+
+    private void MoveAndResizeProgrammatic(RectInt32 rect)
+    {
+        _lastProgrammaticMoveTick = Environment.TickCount64;
+        AppWindow.MoveAndResize(rect);
+    }
+
+    private void MoveAndResizeProgrammatic(SavedWindowBounds b) =>
+        MoveAndResizeProgrammatic(new RectInt32(b.X, b.Y, b.Width, b.Height));
+
+    private static bool IsValidSavedBounds(SavedWindowBounds? b)
+    {
+        if (b is null || b.Width < 360 || b.Height < 220) return false;
+        try
+        {
+            var displays = DisplayArea.FindAll();
+            int cx = b.X + b.Width / 2;
+            int cy = b.Y + b.Height / 2;
+            for (int i = 0; i < displays.Count; i++)
+            {
+                var wa = displays[i].WorkArea;
+                if (cx >= wa.X && cx <= wa.X + wa.Width && cy >= wa.Y && cy <= wa.Y + wa.Height)
+                    return true;
+            }
+        }
+        catch { }
+        return false;
+    }
+
+    private void ApplyAudioWindowBounds(int defaultClientW, int defaultClientH)
+    {
+        if (IsValidSavedBounds(_settings.AudioWindowBounds))
+        {
+            MoveAndResizeProgrammatic(_settings.AudioWindowBounds!);
+            return;
+        }
+        ApplyFixedWindowSize(defaultClientW, defaultClientH);
+    }
+
+    private void ApplyPhotoWindowBounds(double photoAspect)
+    {
+        if (photoAspect <= 0 || double.IsNaN(photoAspect) || double.IsInfinity(photoAspect))
+            photoAspect = 16.0 / 9.0;
+
+        if (IsValidSavedBounds(_settings.PhotoWindowBounds))
+        {
+            var b = _settings.PhotoWindowBounds!;
+            var hwnd = WinRT.Interop.WindowNative.GetWindowHandle(this);
+            int borderW = 0, borderH = 0;
+            if (GetClientRect(hwnd, out var client) && client.Right > client.Left && GetWindowRect(hwnd, out var window))
+            {
+                borderW = Math.Max(0, (window.Right - window.Left) - (client.Right - client.Left));
+                borderH = Math.Max(0, (window.Bottom - window.Top) - (client.Bottom - client.Top));
+            }
+            double cw = Math.Max(1, b.Width - borderW);
+            double ch = Math.Max(1, b.Height - borderH);
+            double winAspect = cw / ch;
+            double fillRatio = photoAspect > winAspect ? (winAspect / photoAspect) : (photoAspect / winAspect);
+
+            // If user's saved window leaves too much empty letterbox/pillarbox space (>40%),
+            // reset to tight borderless aspect sizing for this photo.
+            if (fillRatio >= 0.60)
+            {
+                MoveAndResizeProgrammatic(b);
+                return;
+            }
+        }
+
+        ApplyWindowSize(photoAspect);
+    }
 
     private void ApplyWindowSize(double aspect)
     {
@@ -7081,7 +7645,7 @@ public sealed partial class MainWindow : Window
 
         int x = area.X + (area.Width - iw - borderW) / 2;
         int y = area.Y + (area.Height - ih - borderH) / 2;
-        AppWindow.MoveAndResize(new RectInt32(x, y, iw + borderW, ih + borderH));
+        MoveAndResizeProgrammatic(new RectInt32(x, y, iw + borderW, ih + borderH));
     }
 
     private void ApplyFixedWindowSize(int clientWidth, int clientHeight)
@@ -7103,7 +7667,75 @@ public sealed partial class MainWindow : Window
 
         int x = area.X + (area.Width - iw - borderW) / 2;
         int y = area.Y + (area.Height - ih - borderH) / 2;
-        AppWindow.MoveAndResize(new RectInt32(x, y, iw + borderW, ih + borderH));
+        MoveAndResizeProgrammatic(new RectInt32(x, y, iw + borderW, ih + borderH));
+    }
+
+    private void SetCaptionButtonsVisible(bool visible)
+    {
+        if (_captionButtonsVisible == visible) return;
+        _captionButtonsVisible = visible;
+        try
+        {
+            var tb = AppWindow.TitleBar;
+            tb.PreferredHeightOption = visible ? TitleBarHeightOption.Standard : TitleBarHeightOption.Collapsed;
+            if (visible)
+            {
+                tb.ButtonForegroundColor = Color.FromArgb(235, 255, 255, 255);
+                tb.ButtonInactiveForegroundColor = Color.FromArgb(110, 255, 255, 255);
+                tb.ButtonHoverForegroundColor = Color.FromArgb(255, 255, 255, 255);
+                tb.ButtonPressedForegroundColor = Color.FromArgb(255, 255, 255, 255);
+                tb.ButtonHoverBackgroundColor = Color.FromArgb(28, 255, 255, 255);
+                tb.ButtonPressedBackgroundColor = Color.FromArgb(48, 255, 255, 255);
+            }
+            else
+            {
+                var tr = Microsoft.UI.Colors.Transparent;
+                tb.ButtonForegroundColor = tr;
+                tb.ButtonInactiveForegroundColor = tr;
+                tb.ButtonHoverForegroundColor = tr;
+                tb.ButtonPressedForegroundColor = tr;
+                tb.ButtonHoverBackgroundColor = tr;
+                tb.ButtonPressedBackgroundColor = tr;
+            }
+        }
+        catch { }
+    }
+
+    private void ToggleVideoWaveform()
+    {
+        if (!_mediaOpen || _isPhoto || !ActiveHasVideo || ActiveMediaInfo is not { AudioStreams: > 0 })
+            return;
+
+        _videoWaveformEnabled = !_videoWaveformEnabled;
+        if (_videoWaveformEnabled)
+        {
+            VideoWaveformBox.Background = _settings.SolidFillUi ? SolidFillBarBrush : FloatingBarBrush;
+            VideoWaveformBox.Visibility = Visibility.Visible;
+            VideoWaveformView.SetMarkers(_markers.Markers);
+            VideoWaveformView.SetPosition(ActivePositionUs / 1_000_000.0);
+            if (_waveformBuilder is null && _currentPath is not null)
+                StartWaveformBuilder(_currentPath, ActiveDurationUs / 1_000_000.0, _currentSourceProfile.IsSlow);
+        }
+        else
+        {
+            VideoWaveformBox.Visibility = Visibility.Collapsed;
+        }
+        UpdateSubtitleShift(animate: true);
+    }
+
+    private void StartWaveformBuilder(string path, double fallbackDurSec, bool isSlow)
+    {
+        DisposeWaveformBuilder();
+        var wb = new WaveformBuilder();
+        wb.Updated += (peaks, count, dur) =>
+        {
+            if (!ReferenceEquals(_waveformBuilder, wb)) return;
+            double d = dur > 0 ? dur : fallbackDurSec;
+            WaveformView.SetPeaks(peaks, count, WaveformBuilder.PeaksPerSecond, d);
+            VideoWaveformView.SetPeaks(peaks, count, WaveformBuilder.PeaksPerSecond, d);
+        };
+        _waveformBuilder = wb;
+        wb.Start(path, fallbackDurSec, DispatcherQueue, isSlow);
     }
 
     private void DisposeWaveformBuilder()
@@ -7207,7 +7839,6 @@ public sealed partial class MainWindow : Window
         AudioCoverFrame.Visibility = Visibility.Collapsed;
         AudioCoverBlurBg.Visibility = Visibility.Collapsed;
         AudioCoverBackdropScrim.Visibility = Visibility.Collapsed;
-        AudioTitle.Foreground = GetBrush("PlayerTextSecondary", Color.FromArgb(0xFF, 0xB8, 0xC0, 0xCC));
         WaveformView.HighContrast = false;
     }
 
@@ -7267,11 +7898,10 @@ public sealed partial class MainWindow : Window
             AudioCoverFrame.Visibility = Visibility.Visible;
             AudioCoverBlurBg.Visibility = Visibility.Visible;
             AudioCoverBackdropScrim.Visibility = Visibility.Visible;
-            AudioTitle.Foreground = GetBrush("PlayerText", Color.FromArgb(0xFF, 0xF4, 0xF6, 0xFA));
             WaveformView.HighContrast = true;
 
             if (!_fullscreen && AppWindow.Presenter is OverlappedPresenter op && op.State == OverlappedPresenterState.Restored)
-                ApplyFixedWindowSize(780, 560);
+                ApplyAudioWindowBounds(780, 560);
         }
         catch
         {

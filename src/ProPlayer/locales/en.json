@@ -222,5 +222,24 @@
   "about.title": "About",
   "about.description": "Professional media viewer: ProRes 4444 with alpha, DNxHR, HEVC 10-bit, MXF, audio, and photos. FFmpeg 9 + D3D11, WinUI 3.",
   "about.version": "Version {0}",
-  "about.check_updates": "Check for updates"
+  "about.check_updates": "Check for updates",
+
+  "context.audio_waveform": "Audio waveform",
+  "info.bitrate": "Bitrate",
+  "info.metadata_section": "METADATA",
+  "info.rating": "Rating",
+  "info.title": "Title",
+  "info.title_placeholder": "Enter title",
+  "info.artist": "Artist",
+  "info.artist_placeholder": "Enter artist / author",
+  "info.save_meta": "Save",
+  "info.meta_saved": "Metadata saved",
+  "info.meta_save_failed": "File format does not support tag editing",
+  "info.album": "Album",
+  "info.year": "Year",
+  "info.genre": "Genre",
+  "info.camera": "Camera",
+  "info.date_taken": "Taken",
+  "info.created": "Created",
+  "info.modified": "Modified"
 }

@@ -7,7 +7,8 @@ namespace ProPlayer;
 
 public partial class App : Application
 {
-    private MainWindow? _window;
+    private MainWindow? _mediaWindow;
+    private MainWindow? _photoWindow;
     private Window? _keepAliveWindow;
     private DispatcherQueue? _dispatcher;
     private bool _warmStartEnabled;
@@ -75,27 +76,62 @@ public partial class App : Application
         }
     }
 
+    /// <summary>
+    /// Routes a file to the dedicated photo window (if image) or the media window (video/audio),
+    /// ensuring opening photos never interrupts active video/audio playback.
+    /// </summary>
+    public void OpenFileRouted(string filePath)
+    {
+        if (_exiting) return;
+        OpenOrCreateWindow(filePath);
+    }
+
     private void OpenOrCreateWindow(string? filePath)
     {
         if (_exiting) return;
         bool hasFile = !string.IsNullOrWhiteSpace(filePath) && System.IO.File.Exists(filePath);
+        bool isPhoto = hasFile && ImageLoader.IsImage(filePath!);
 
-        if (_window is not null)
+        if (isPhoto)
         {
-            _window.WakeFromWarmStart(hasFile ? filePath : null);
+            if (_photoWindow is not null)
+            {
+                _photoWindow.WakeFromWarmStart(filePath);
+                return;
+            }
+
+            var photoWin = new MainWindow(filePath, enableWarmStart: _warmStartEnabled, isPhotoWindow: true);
+            photoWin.Closed += (_, _) =>
+            {
+                if (ReferenceEquals(_photoWindow, photoWin))
+                    _photoWindow = null;
+                if ((!_warmStartEnabled && _mediaWindow is null && _photoWindow is null) || _exiting)
+                    ExitApplication();
+            };
+            _photoWindow = photoWin;
+            photoWin.Activate();
+            photoWin.BringToForeground();
+            photoWin.OpenFile(filePath!);
             return;
         }
 
-        var win = new MainWindow(hasFile ? filePath : null, enableWarmStart: _warmStartEnabled);
+        if (_mediaWindow is not null)
+        {
+            _mediaWindow.WakeFromWarmStart(hasFile ? filePath : null);
+            return;
+        }
+
+        var win = new MainWindow(hasFile ? filePath : null, enableWarmStart: _warmStartEnabled, isPhotoWindow: false);
         win.Closed += (_, _) =>
         {
-            if (ReferenceEquals(_window, win))
-                _window = null;
-            if (!_warmStartEnabled || _exiting)
+            if (ReferenceEquals(_mediaWindow, win))
+                _mediaWindow = null;
+            if ((!_warmStartEnabled && _mediaWindow is null && _photoWindow is null) || _exiting)
                 ExitApplication();
         };
-        _window = win;
+        _mediaWindow = win;
         win.Activate();
+        win.BringToForeground();
         if (hasFile)
             win.OpenFile(filePath!);
     }
@@ -105,8 +141,10 @@ public partial class App : Application
         if (_exiting) return;
         _exiting = true;
         WarmStartHost.StopServer();
-        try { _window?.Close(); } catch { }
-        _window = null;
+        try { _mediaWindow?.Close(); } catch { }
+        _mediaWindow = null;
+        try { _photoWindow?.Close(); } catch { }
+        _photoWindow = null;
         try { _keepAliveWindow?.Close(); } catch { }
         _keepAliveWindow = null;
     }

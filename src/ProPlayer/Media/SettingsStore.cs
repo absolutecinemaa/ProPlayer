@@ -19,6 +19,15 @@ public enum TimeDisplayMode
     Timecode = 2,
 }
 
+/// <summary>Saved window position and size in physical pixels.</summary>
+public sealed class SavedWindowBounds
+{
+    public int X { get; set; }
+    public int Y { get; set; }
+    public int Width { get; set; }
+    public int Height { get; set; }
+}
+
 /// <summary>Persistent user preferences stored in settings.json.</summary>
 public sealed class AppSettings
 {
@@ -42,6 +51,8 @@ public sealed class AppSettings
     public bool ShowFullscreenButton { get; set; } = true;
     public bool ShowAudioWaveform { get; set; } = true;
     public bool SolidFillUi { get; set; } = false;
+    public SavedWindowBounds? AudioWindowBounds { get; set; }
+    public SavedWindowBounds? PhotoWindowBounds { get; set; }
 }
 
 /// <summary>

@@ -222,5 +222,24 @@
   "about.title": "О программе",
   "about.description": "Плеер для профессионального просмотра: ProRes 4444 с альфой, DNxHR, HEVC 10-bit, MXF, аудио и фото. FFmpeg 9 + D3D11, WinUI 3.",
   "about.version": "Версия {0}",
-  "about.check_updates": "Проверить обновления"
+  "about.check_updates": "Проверить обновления",
+
+  "context.audio_waveform": "Волновая форма аудио",
+  "info.bitrate": "Битрейт",
+  "info.metadata_section": "МЕТАДАННЫЕ",
+  "info.rating": "Оценка",
+  "info.title": "Название",
+  "info.title_placeholder": "Введите название",
+  "info.artist": "Артист",
+  "info.artist_placeholder": "Введите артиста / автора",
+  "info.save_meta": "Сохранить",
+  "info.meta_saved": "Метаданные сохранены",
+  "info.meta_save_failed": "Формат файла не поддерживает запись тегов",
+  "info.album": "Альбом",
+  "info.year": "Год",
+  "info.genre": "Жанр",
+  "info.camera": "Камера",
+  "info.date_taken": "Снято",
+  "info.created": "Создан",
+  "info.modified": "Изменён"
 }

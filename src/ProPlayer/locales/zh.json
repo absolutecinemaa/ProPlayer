@@ -222,5 +222,24 @@
   "about.title": "关于 ProPlayer",
   "about.description": "专业媒体播放器：支持带 Alpha 通道的 ProRes 4444、DNxHR、HEVC 10-bit、MXF、音频与照片。FFmpeg 9 + D3D11，WinUI 3。",
   "about.version": "版本 {0}",
-  "about.check_updates": "检查更新"
+  "about.check_updates": "检查更新",
+
+  "context.audio_waveform": "音频波形",
+  "info.bitrate": "码率",
+  "info.metadata_section": "元数据",
+  "info.rating": "评分",
+  "info.title": "标题",
+  "info.title_placeholder": "输入标题",
+  "info.artist": "艺术家",
+  "info.artist_placeholder": "输入艺术家 / 作者",
+  "info.save_meta": "保存",
+  "info.meta_saved": "元数据已保存",
+  "info.meta_save_failed": "该文件格式不支持写入标签",
+  "info.album": "专辑",
+  "info.year": "年份",
+  "info.genre": "流派",
+  "info.camera": "相机",
+  "info.date_taken": "拍摄时间",
+  "info.created": "创建时间",
+  "info.modified": "修改时间"
 }

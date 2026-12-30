@@ -163,7 +163,7 @@ public sealed class VideoRenderer : IDisposable
     private int _sceneW, _sceneH, _blurAW, _blurAH, _blurBW, _blurBH, _blurCW, _blurCH, _blurDW, _blurDH;
     private int _blurTopPx, _blurBottomPx;
     private float _blurBottomOpacity = 1f;
-    private GlassRegion _glassPrimary, _glassSecondary, _glassTopPill, _glassHud;
+    private GlassRegion _glassPrimary, _glassSecondary, _glassTopPill, _glassHud, _glassWaveform;
     private bool _blurEnabled = true;
 
     public void SetBlurEnabled(bool enabled) => _blurEnabled = enabled;
@@ -179,12 +179,14 @@ public sealed class VideoRenderer : IDisposable
         GlassRegion primary,
         GlassRegion secondary = default,
         GlassRegion topPill = default,
-        GlassRegion hud = default)
+        GlassRegion hud = default,
+        GlassRegion waveform = default)
     {
         _glassPrimary = primary;
         _glassSecondary = secondary;
         _glassTopPill = topPill;
         _glassHud = hud;
+        _glassWaveform = waveform;
     }
 
     public void SetCheckerboard(bool on) => _checkerboard = on;
@@ -742,6 +744,7 @@ public sealed class VideoRenderer : IDisposable
             BlitGlassRegion(_glassSecondary);
             BlitGlassRegion(_glassTopPill);
             BlitGlassRegion(_glassHud);
+            BlitGlassRegion(_glassWaveform);
         }
 
         // 6) zero-copy clean projector outputs (submit without waiting on extra vsync)

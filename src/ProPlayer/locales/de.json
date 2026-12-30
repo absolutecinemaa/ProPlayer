@@ -222,5 +222,24 @@
   "about.title": "Über ProPlayer",
   "about.description": "Professioneller Medienplayer: ProRes 4444 mit Alpha, DNxHR, HEVC 10-bit, MXF, Audio und Fotos. FFmpeg 9 + D3D11, WinUI 3.",
   "about.version": "Version {0}",
-  "about.check_updates": "Nach Updates suchen"
+  "about.check_updates": "Nach Updates suchen",
+
+  "context.audio_waveform": "Audio-Wellenform",
+  "info.bitrate": "Bitrate",
+  "info.metadata_section": "METADATEN",
+  "info.rating": "Bewertung",
+  "info.title": "Titel",
+  "info.title_placeholder": "Titel eingeben",
+  "info.artist": "Interpret",
+  "info.artist_placeholder": "Interpret / Autor eingeben",
+  "info.save_meta": "Speichern",
+  "info.meta_saved": "Metadaten gespeichert",
+  "info.meta_save_failed": "Dateiformat unterstützt keine Tag-Bearbeitung",
+  "info.album": "Album",
+  "info.year": "Jahr",
+  "info.genre": "Genre",
+  "info.camera": "Kamera",
+  "info.date_taken": "Aufgenommen",
+  "info.created": "Erstellt",
+  "info.modified": "Geändert"
 }

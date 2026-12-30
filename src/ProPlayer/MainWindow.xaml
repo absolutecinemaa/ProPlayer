@@ -68,17 +68,6 @@
                            Stretch="UniformToFill" />
                 </Border>
 
-                <TextBlock x:Name="AudioTitle"
-                           Text=""
-                           FontSize="15"
-                           FontWeight="SemiBold"
-                           Foreground="{StaticResource PlayerTextSecondary}"
-                           HorizontalAlignment="Center"
-                           TextAlignment="Center"
-                           MaxWidth="640"
-                           Margin="24,0"
-                           TextTrimming="CharacterEllipsis" />
-
                 <controls:AudioWaveformView x:Name="WaveformView"
                                             Height="116"
                                             HorizontalAlignment="Stretch" />
@@ -212,7 +201,7 @@
                         Grid.ColumnSpan="3"
                         HorizontalAlignment="Center"
                         VerticalAlignment="Center"
-                        Margin="152,0,152,0"
+                        Margin="148,0,148,0"
                         Orientation="Horizontal"
                         Spacing="6">
                 <Button x:Name="TitleButton"
@@ -274,6 +263,26 @@
                 </Button>
             </StackPanel>
         </Grid>
+
+        <!-- Compact video audio waveform overlay (stays visible when chrome hides; GPU smoked blur) -->
+        <Border x:Name="VideoWaveformBox"
+                VerticalAlignment="Bottom"
+                HorizontalAlignment="Center"
+                Width="640"
+                Height="74"
+                CornerRadius="16"
+                Background="#AD0A0C12"
+                BackgroundSizing="OuterBorderEdge"
+                BorderBrush="#48000000"
+                BorderThickness="1"
+                Padding="14,8"
+                Margin="40,0,40,22"
+                Visibility="Collapsed">
+            <controls:AudioWaveformView x:Name="VideoWaveformView"
+                                        HighContrast="True"
+                                        HorizontalAlignment="Stretch"
+                                        VerticalAlignment="Stretch" />
+        </Border>
 
         <!-- Subtitle pill (shifted above chrome via Composition Translation.Y) -->
         <Border x:Name="SubtitleBox"
