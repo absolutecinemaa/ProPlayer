@@ -17,7 +17,7 @@ public sealed class RecentEntry
 /// </summary>
 public static class RecentStore
 {
-    private const int MaxEntries = 20;
+    private const int MaxEntries = 5;
 
     private static readonly object Gate = new();
     private static readonly string StoreDirectory = System.IO.Path.Combine(

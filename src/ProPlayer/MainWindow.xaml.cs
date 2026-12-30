@@ -4786,6 +4786,14 @@ public sealed partial class MainWindow : Window
     private void OnRecentFlyoutOpening(object sender, object e)
     {
         RecentFlyout.Items.Clear();
+
+        if (RecentFlyout.MenuFlyoutPresenterStyle is null)
+        {
+            var presenterStyle = new Style(typeof(MenuFlyoutPresenter));
+            presenterStyle.Setters.Add(new Setter(FrameworkElement.MaxWidthProperty, 340.0));
+            RecentFlyout.MenuFlyoutPresenterStyle = presenterStyle;
+        }
+
         var recents = RecentStore.Load();
         if (recents.Count == 0)
         {
@@ -4793,12 +4801,19 @@ public sealed partial class MainWindow : Window
             return;
         }
 
-        foreach (var entry in recents)
+        foreach (var entry in recents.Take(5))
         {
+            string fullName = string.IsNullOrWhiteSpace(entry.Name)
+                ? System.IO.Path.GetFileName(entry.Path)
+                : entry.Name;
+            string displayName = TruncateWithEllipsis(fullName, 38);
             var item = new MenuFlyoutItem
             {
-                Text = string.IsNullOrWhiteSpace(entry.Name) ? System.IO.Path.GetFileName(entry.Path) : entry.Name,
+                Text = displayName,
+                MaxWidth = 324,
             };
+            if (displayName != fullName)
+                ToolTipService.SetToolTip(item, fullName);
             string path = entry.Path;
             item.Click += (_, _) => OpenPath(path);
             RecentFlyout.Items.Add(item);
@@ -4812,6 +4827,12 @@ public sealed partial class MainWindow : Window
             PopulateEmptyRecentList();
         };
         RecentFlyout.Items.Add(clear);
+    }
+
+    private static string TruncateWithEllipsis(string text, int maxChars)
+    {
+        if (string.IsNullOrEmpty(text) || text.Length <= maxChars) return text;
+        return text[..Math.Max(1, maxChars - 1)].TrimEnd() + "…";
     }
 
     // ====================== volume / chrome / fullscreen ======================
