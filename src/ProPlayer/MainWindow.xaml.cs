@@ -100,9 +100,6 @@ public sealed partial class MainWindow : Window
     private readonly DispatcherQueueTimer _shuttleTimer;
     private readonly DispatcherQueueTimer _volPercentHideTimer;
 
-    private readonly bool _warmStartEnabled;
-    private bool _forceExit;
-    private bool _inWarmStandby;
     private Point _lastMouseMovePt = new(-9999, -9999);
     private double _lastPausedScrubSeekSec;
 
@@ -289,7 +286,7 @@ public sealed partial class MainWindow : Window
     public MainWindow(string? initialFile = null, bool enableWarmStart = false)
     {
         InitializeComponent();
-        _warmStartEnabled = enableWarmStart;
+        _ = enableWarmStart;
 
         _settings = SettingsStore.Load();
         Loc.Load(_settings.Language);
@@ -6764,57 +6761,16 @@ public sealed partial class MainWindow : Window
 
     private void ForceExitApplication()
     {
-        _forceExit = true;
-        WarmStartHost.StopServer();
-        Close();
+        if (App.Instance is not null)
+            App.Instance.ExitApplication();
+        else
+            Close();
     }
 
     private void OnAppWindowClosing(AppWindow sender, AppWindowClosingEventArgs args)
     {
-        if (_forceExit || !_warmStartEnabled || !AppWindow.IsVisible)
-            return;
-
-        args.Cancel = true;
-        EnterWarmStandby();
-    }
-
-    private void EnterWarmStandby()
-    {
-        CancelActiveHold();
-        if (_settings.SaveProjectorsOnExit)
-        {
-            _settings.SavedProjectorDisplays = _projectors.Select(p => p.DisplayKey).Distinct().ToList();
-            SettingsStore.Save(_settings);
-        }
-        CloseAllProjectors();
-        CancelMediaOpen();
-        CancelPhotoLoad();
-        CancelFilmstripLoad();
-        CancelWhisperTranscription();
-        DisposeWaveformBuilder();
-        DisposeThumbnailer();
-
-        _brawPlayer?.Dispose();
-        _brawPlayer = null;
-        _player?.Dispose();
-        _player = null;
-        _next = _shown = _uploaded = null;
-        _photoBgra = null;
-        _mediaOpen = false;
-        _isPhoto = false;
-        _currentPath = null;
-        _projectorsRestored = false;
-        _taskbar?.SetPlaybackState(hasMedia: false, isPlaying: false);
-        _smtc.SetPlaybackState(false, hasMedia: false);
-
-        if (_fullscreen)
-            ToggleFullscreen();
-        CloseDrawer();
-        HideThumbPreview();
-        HideBufferingOverlay();
-        _hideTimer.Stop();
-        _inWarmStandby = true;
-        AppWindow.Hide();
+        // Let MainWindow close and dispose cleanly; App's hidden keep-alive host keeps the process warm
+        // so the next open creates a fresh MainWindow with an intact DWM FrostedAcrylicBackdrop.
     }
 
     public void WakeFromWarmStart(string? path)
@@ -6822,41 +6778,11 @@ public sealed partial class MainWindow : Window
         if (_closing) return;
         bool hasFile = !string.IsNullOrWhiteSpace(path) && File.Exists(path);
 
-        if (_inWarmStandby)
-        {
-            _inWarmStandby = false;
-            if (hasFile)
-            {
-                EmptyState.Visibility = Visibility.Collapsed;
-                string ext = System.IO.Path.GetExtension(path!).ToLowerInvariant();
-                if (ext is ".mp3" or ".flac" or ".wav" or ".m4a" or ".ogg" or ".opus" or ".aac" or ".wma" or ".alac" or ".aiff" or ".aif")
-                    ApplyFixedWindowSize(780, 390);
-            }
-            else
-            {
-                VideoPanel.Visibility = Visibility.Collapsed;
-                AudioPlaceholder.Visibility = Visibility.Collapsed;
-                EmptyState.Visibility = Visibility.Visible;
-                PopulateEmptyRecentList();
-                ApplyWindowSize(16.0 / 9.0);
-            }
-            AppWindow.Show();
-        }
-
         if (AppWindow.Presenter is OverlappedPresenter op && op.State == OverlappedPresenterState.Minimized)
             op.Restore();
 
         Activate();
-        var wakeHwnd = WinRT.Interop.WindowNative.GetWindowHandle(this);
-        SetForegroundWindow(wakeHwnd);
-
-        // Re-bind FrostedAcrylicBackdrop after AppWindow.Hide/Show so Windows 10 DWM never falls back to solid black on alpha media.
-        if (_hasAcrylicBackdrop)
-        {
-            Root.Background = TransparentBrush;
-            SystemBackdrop = null;
-            SystemBackdrop = new FrostedAcrylicBackdrop(wakeHwnd);
-        }
+        SetForegroundWindow(WinRT.Interop.WindowNative.GetWindowHandle(this));
 
         if (hasFile)
             OpenFile(path!);
@@ -6945,7 +6871,6 @@ public sealed partial class MainWindow : Window
     private void OnClosed(object sender, WindowEventArgs args)
     {
         _closing = true;
-        WarmStartHost.StopServer();
         _shuttleTimer.Stop();
         if (_settings.SaveProjectorsOnExit)
         {

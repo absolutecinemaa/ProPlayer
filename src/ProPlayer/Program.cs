@@ -10,6 +10,13 @@ public static class Program
     [STAThread]
     public static void Main(string[] args)
     {
+        bool exitHost = args.Any(a => string.Equals(a, "--exit-warm-host", StringComparison.OrdinalIgnoreCase));
+        if (exitHost)
+        {
+            WarmStartHost.TryForwardToExistingInstance("__EXIT__");
+            return;
+        }
+
         bool noWarm = args.Any(a =>
             string.Equals(a, "--no-warm", StringComparison.OrdinalIgnoreCase) ||
             string.Equals(a, "--new-instance", StringComparison.OrdinalIgnoreCase));

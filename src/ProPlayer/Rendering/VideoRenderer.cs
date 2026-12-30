@@ -855,7 +855,13 @@ public sealed class VideoRenderer : IDisposable
     private void DrawBlit(ID3D11ShaderResourceView src, ID3D11RenderTargetView? rtv,
                           int x, int y, int w, int h, ref BlitParams p, bool useAlphaBlend)
     {
-        if (rtv is not null) _context.OMSetRenderTargets(rtv, null!);
+        // Unbind SRV slot 0 before binding a new RTV to avoid D3D11 SRV/RTV ping-pong hazards
+        // (without this, D3D11 silently nulls out _blurASrv/_blurBSrv and the blur texture vanishes).
+        if (rtv is not null)
+        {
+            _context.PSSetShaderResource(0u, null!);
+            _context.OMSetRenderTargets(rtv, null!);
+        }
         _context.RSSetViewport(new Viewport(x, y, w, h));
         _context.IASetPrimitiveTopology(PrimitiveTopology.TriangleList);
         _context.VSSetShader(_blitVs);
@@ -867,6 +873,7 @@ public sealed class VideoRenderer : IDisposable
         _context.PSSetConstantBuffer(0, _blitCb);
         _context.UpdateSubresource(MemoryMarshal.CreateReadOnlySpan(ref p, 1), _blitCb!, 0u, 0u, 0u, null);
         _context.Draw(3u, 0u);
+        _context.PSSetShaderResource(0u, null!);
     }
 
     [StructLayout(LayoutKind.Sequential)]
