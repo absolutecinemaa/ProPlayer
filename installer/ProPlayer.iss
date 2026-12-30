@@ -19,8 +19,8 @@
 
 #define MyAppExeName "ProPlayer.exe"
 #define ThumbDllName "ProPlayerThumb.dll"
-#define ThumbClsid "{7E4B2A91-6C3D-4F18-9A52-D81F0C3E4B72}"
-#define ThumbHandlerIid "{e357fccd-a995-4576-b01f-234630154e96}"
+#define ThumbClsid "{{7E4B2A91-6C3D-4F18-9A52-D81F0C3E4B72}"
+#define ThumbHandlerIid "{{e357fccd-a995-4576-b01f-234630154e96}"
 
 [Setup]
 AppId={{8D4F5C12-9B3E-47A1-B62F-3E1A0D9C5F44}
@@ -446,7 +446,17 @@ Root: HKA; Subkey: "Software\Classes\SystemFileAssociations\.srw\shell\ProPlayer
 ; ============================================================================
 Root: HKA; Subkey: "Software\Classes\CLSID\{#ThumbClsid}"; ValueType: string; ValueData: "ProPlayer Thumbnail Handler"; Flags: uninsdeletekey; Tasks: regthumbs; Check: HasThumbHandler
 Root: HKA; Subkey: "Software\Classes\CLSID\{#ThumbClsid}\InprocServer32"; ValueType: string; ValueData: "{app}\{#ThumbDllName}"; Tasks: regthumbs; Check: HasThumbHandler
-Root: HKA; Subkey: "Software\Classes\CLSID\{#ThumbClsid}\InprocServer32"; ValueType: string; ValueName: "ThreadingModel"; ValueData: "Apartment"; Tasks: regthumbs; Check: HasThumbHandler
+Root: HKA; Subkey: "Software\Classes\CLSID\{#ThumbClsid}\InprocServer32"; ValueType: string; ValueName: "ThreadingModel"; ValueData: "Both"; Tasks: regthumbs; Check: HasThumbHandler
+
+Root: HKA; Subkey: "Software\Classes\.flac\ShellEx\{#ThumbHandlerIid}"; ValueType: string; ValueData: "{#ThumbClsid}"; Flags: uninsdeletevalue; Tasks: regthumbs; Check: HasThumbHandler
+Root: HKA; Subkey: "Software\Classes\.mp3\ShellEx\{#ThumbHandlerIid}"; ValueType: string; ValueData: "{#ThumbClsid}"; Flags: uninsdeletevalue; Tasks: regthumbs; Check: HasThumbHandler
+Root: HKA; Subkey: "Software\Classes\.wav\ShellEx\{#ThumbHandlerIid}"; ValueType: string; ValueData: "{#ThumbClsid}"; Flags: uninsdeletevalue; Tasks: regthumbs; Check: HasThumbHandler
+Root: HKA; Subkey: "Software\Classes\.ogg\ShellEx\{#ThumbHandlerIid}"; ValueType: string; ValueData: "{#ThumbClsid}"; Flags: uninsdeletevalue; Tasks: regthumbs; Check: HasThumbHandler
+Root: HKA; Subkey: "Software\Classes\.opus\ShellEx\{#ThumbHandlerIid}"; ValueType: string; ValueData: "{#ThumbClsid}"; Flags: uninsdeletevalue; Tasks: regthumbs; Check: HasThumbHandler
+Root: HKA; Subkey: "Software\Classes\.m4a\ShellEx\{#ThumbHandlerIid}"; ValueType: string; ValueData: "{#ThumbClsid}"; Flags: uninsdeletevalue; Tasks: regthumbs; Check: HasThumbHandler
+Root: HKA; Subkey: "Software\Classes\.aac\ShellEx\{#ThumbHandlerIid}"; ValueType: string; ValueData: "{#ThumbClsid}"; Flags: uninsdeletevalue; Tasks: regthumbs; Check: HasThumbHandler
+Root: HKA; Subkey: "Software\Classes\.alac\ShellEx\{#ThumbHandlerIid}"; ValueType: string; ValueData: "{#ThumbClsid}"; Flags: uninsdeletevalue; Tasks: regthumbs; Check: HasThumbHandler
+Root: HKA; Subkey: "Software\Classes\.aiff\ShellEx\{#ThumbHandlerIid}"; ValueType: string; ValueData: "{#ThumbClsid}"; Flags: uninsdeletevalue; Tasks: regthumbs; Check: HasThumbHandler
 
 Root: HKA; Subkey: "Software\Classes\.mp4\ShellEx\{#ThumbHandlerIid}"; ValueType: string; ValueData: "{#ThumbClsid}"; Flags: uninsdeletevalue; Tasks: regthumbs; Check: HasThumbHandler
 Root: HKA; Subkey: "Software\Classes\.mov\ShellEx\{#ThumbHandlerIid}"; ValueType: string; ValueData: "{#ThumbClsid}"; Flags: uninsdeletevalue; Tasks: regthumbs; Check: HasThumbHandler

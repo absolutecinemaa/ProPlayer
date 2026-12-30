@@ -34,26 +34,12 @@ jobs:
           Move-Item -Path $inner.FullName -Destination 'third_party/ffmpeg'
           Remove-Item -Path $tmp, $zip -Recurse -Force
 
-      - name: Configure and build ffshim.dll
+      - name: Configure and build native DLLs (ffshim + ProPlayerThumb)
         shell: pwsh
         run: |
           $ErrorActionPreference = 'Stop'
-          cmake -S . -B build/native -G "Visual Studio 17 2022" -A x64
+          cmake -S . -B build/native -A x64
           cmake --build build/native --config Release
-
-      - name: Build ProPlayerThumb.dll (if present)
-        shell: pwsh
-        run: |
-          $ErrorActionPreference = 'Stop'
-          $candidates = @('third_party/ProPlayerThumb', 'src/ProPlayerThumb')
-          foreach ($dir in $candidates) {
-            if (Test-Path (Join-Path $dir 'CMakeLists.txt')) {
-              Write-Host "Building ProPlayerThumb from $dir..."
-              cmake -S $dir -B build/thumb -G "Visual Studio 17 2022" -A x64
-              cmake --build build/thumb --config Release
-              break
-            }
-          }
 
       - name: Stage native DLLs
         shell: pwsh
@@ -62,14 +48,12 @@ jobs:
           $natives = 'src/ProPlayer/natives'
           New-Item -ItemType Directory -Path $natives -Force | Out-Null
           Copy-Item 'build/native/third_party/ffshim/Release/ffshim.dll' $natives -Force
+          $thumbDll = 'build/native/third_party/thumbhandler/Release/ProPlayerThumb.dll'
+          if (Test-Path $thumbDll) {
+            Copy-Item $thumbDll $natives -Force
+          }
           Copy-Item 'third_party/ffmpeg/bin/av*.dll' $natives -Force
           Copy-Item 'third_party/ffmpeg/bin/sw*.dll' $natives -Force
-          if (Test-Path 'build/thumb') {
-            $thumbDll = Get-ChildItem -Path 'build/thumb' -Filter 'ProPlayerThumb.dll' -Recurse | Select-Object -First 1
-            if ($thumbDll) {
-              Copy-Item $thumbDll.FullName $natives -Force
-            }
-          }
 
       - name: Build ProPlayer (.NET 8 Release x64)
         shell: pwsh
