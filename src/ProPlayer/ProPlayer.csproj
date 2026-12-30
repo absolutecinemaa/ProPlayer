@@ -6,9 +6,9 @@
     <TargetPlatformMinVersion>10.0.17763.0</TargetPlatformMinVersion>
     <RootNamespace>ProPlayer</RootNamespace>
     <AssemblyName>ProPlayer</AssemblyName>
-    <Version>0.7.0-beta</Version>
-    <FileVersion>0.7.0.0</FileVersion>
-    <AssemblyVersion>0.7.0.0</AssemblyVersion>
+    <Version>0.7.1-beta</Version>
+    <FileVersion>0.7.1.0</FileVersion>
+    <AssemblyVersion>0.7.1.0</AssemblyVersion>
     <ApplicationManifest>app.manifest</ApplicationManifest>
     <ApplicationIcon>app.ico</ApplicationIcon>
     <Platforms>x64</Platforms>
@@ -41,6 +41,9 @@
       <TargetPath>%(Filename)%(Extension)</TargetPath>
     </Content>
     <Content Include="locales\**\*.json">
+      <CopyToOutputDirectory>PreserveNewest</CopyToOutputDirectory>
+    </Content>
+    <Content Include="icons\*.ico">
       <CopyToOutputDirectory>PreserveNewest</CopyToOutputDirectory>
     </Content>
   </ItemGroup>

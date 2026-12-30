@@ -179,6 +179,7 @@
   "settings.checkerboard": "Шахматный фон для альфа-канала",
   "settings.save_projectors": "Сохранять проекторы при выходе",
   "settings.language": "Язык интерфейса",
+  "settings.default_apps": "Ассоциации файлов в Windows…",
   "settings.auto_apply_lut": "Автоприменение LUT для Log-видео",
   "settings.check_updates": "Проверять обновления при запуске",
   "settings.decode_note": "Настройки декодирования применяются к следующему открытому файлу.",

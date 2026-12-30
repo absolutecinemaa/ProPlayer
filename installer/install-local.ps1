@@ -13,9 +13,10 @@ $ThumbClsid = '{7E4B2A91-6C3D-4F18-9A52-D81F0C3E4B72}'
 $ThumbHandlerIid = '{e357fccd-a995-4576-b01f-234630154e96}'
 $ContextMenuLabel = (-join ([char[]](0x041E, 0x0442, 0x043A, 0x0440, 0x044B, 0x0442, 0x044C, 0x0020, 0x0432))) + ' ProPlayer'
 
-$VideoExts = @('.mp4', '.mov', '.mkv', '.mxf', '.avi', '.webm', '.ts', '.m2ts', '.braw', '.r3d', '.exr', '.dpx', '.y4m')
+$VideoExts = @('.mp4', '.mov', '.mkv', '.mxf', '.avi', '.webm', '.ts', '.m2ts', '.y4m')
 $AudioExts = @('.flac', '.mp3', '.wav', '.ogg', '.opus', '.m4a', '.aac', '.alac', '.aiff')
-$ImageExts = @('.jpg', '.jpeg', '.png', '.webp', '.heic', '.heif', '.avif', '.tif', '.tiff', '.bmp', '.gif', '.dng', '.cr2', '.cr3', '.nef', '.arw', '.orf', '.rw2', '.raf', '.pef', '.srw')
+$ImageExts = @('.jpg', '.jpeg', '.png', '.webp', '.heic', '.heif', '.avif', '.tif', '.tiff', '.bmp', '.gif')
+$RawExts   = @('.braw', '.r3d', '.exr', '.dpx', '.dng', '.cr2', '.cr3', '.nef', '.arw', '.orf', '.rw2', '.raf', '.pef', '.srw')
 $ThumbExts = @('.mp4', '.mov', '.mkv', '.mxf', '.avi', '.webm', '.ts', '.m2ts', '.braw', '.r3d', '.exr', '.dpx', '.y4m', '.webp', '.heic', '.heif', '.avif', '.tif', '.tiff', '.dng', '.cr2', '.cr3', '.nef', '.arw', '.orf', '.rw2', '.raf', '.pef', '.srw')
 
 function Notify-ShellAssocChanged {
@@ -122,16 +123,18 @@ if ($AssociateFiles) {
     if (-not (Test-Path $regAppsKey)) { New-Item -Path $regAppsKey -Force | Out-Null }
     New-ItemProperty -Path $regAppsKey -Name 'ProPlayer' -Value 'Software\ProPlayer\Capabilities' -PropertyType String -Force | Out-Null
 
+    $iconsDir = Join-Path $resolvedInstall 'icons'
     $progDefs = @(
-        @{ ProgId = 'ProPlayer.Video'; Name = 'ProPlayer Video File'; Exts = $VideoExts },
-        @{ ProgId = 'ProPlayer.Audio'; Name = 'ProPlayer Audio File'; Exts = $AudioExts },
-        @{ ProgId = 'ProPlayer.Image'; Name = 'ProPlayer Image File'; Exts = $ImageExts }
+        @{ ProgId = 'ProPlayer.Video'; Name = 'ProPlayer Video File'; Icon = "$(Join-Path $iconsDir 'file_video.ico'),0"; Exts = $VideoExts },
+        @{ ProgId = 'ProPlayer.Audio'; Name = 'ProPlayer Audio File'; Icon = "$(Join-Path $iconsDir 'file_audio.ico'),0"; Exts = $AudioExts },
+        @{ ProgId = 'ProPlayer.Image'; Name = 'ProPlayer Image File'; Icon = "$(Join-Path $iconsDir 'file_photo.ico'),0"; Exts = $ImageExts },
+        @{ ProgId = 'ProPlayer.Raw';   Name = 'ProPlayer RAW File';   Icon = "$(Join-Path $iconsDir 'file_raw.ico'),0";   Exts = $RawExts }
     )
 
     foreach ($def in $progDefs) {
         $progKey = "$classesRoot\$($def.ProgId)"
         Set-RegistryDefaultValue -Path $progKey -Value $def.Name
-        Set-RegistryDefaultValue -Path "$progKey\DefaultIcon" -Value $appIcon
+        Set-RegistryDefaultValue -Path "$progKey\DefaultIcon" -Value $def.Icon
         Set-RegistryDefaultValue -Path "$progKey\shell\open" -Value $ContextMenuLabel
         Set-RegistryDefaultValue -Path "$progKey\shell\open\command" -Value $appCommand
 
@@ -154,7 +157,7 @@ if ($AssociateFiles) {
         }
     }
 
-    Write-Host "Registered $($VideoExts.Count) video, $($AudioExts.Count) audio, and $($ImageExts.Count) image/RAW extensions."
+    Write-Host "Registered $($VideoExts.Count) video, $($AudioExts.Count) audio, $($ImageExts.Count) image, and $($RawExts.Count) RAW extensions."
 }
 
 if ($RegisterThumbnails) {

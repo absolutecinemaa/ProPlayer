@@ -29,14 +29,16 @@ public partial class App : Application
     protected override void OnLaunched(LaunchActivatedEventArgs args)
     {
         DiagnosticsLog.Info("App", $"Launched ProPlayer {UpdateService.CurrentVersion} (OS {Environment.OSVersion.Version})");
-        var window = new MainWindow();
-        _window = window;
-        window.Activate();
-
         var file = Environment.GetCommandLineArgs()
             .Skip(1)
             .FirstOrDefault(a => !a.StartsWith("-", StringComparison.Ordinal));
-        if (file is not null && System.IO.File.Exists(file))
-            window.OpenFile(file);
+        bool hasInitialFile = file is not null && System.IO.File.Exists(file);
+
+        var window = new MainWindow(hasInitialFile ? file : null);
+        _window = window;
+        if (hasInitialFile)
+            window.OpenInitialFileAndActivate(file!);
+        else
+            window.Activate();
     }
 }

@@ -198,7 +198,8 @@
                 </Button.Flyout>
             </Button>
 
-            <StackPanel Grid.Column="0"
+            <StackPanel x:Name="TitleHostPanel"
+                        Grid.Column="0"
                         Grid.ColumnSpan="3"
                         HorizontalAlignment="Center"
                         VerticalAlignment="Center"

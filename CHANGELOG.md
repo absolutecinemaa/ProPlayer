@@ -5,6 +5,13 @@ All notable changes to **ProPlayer** will be documented in this file.
 The format is based on [Keep a Changelog](https://keepachangelog.com/en/1.1.0/),
 and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0.html).
 
+## [0.7.1 Beta] - 2026-12-30
+
+### Added
+- **Native Blackmagic RAW (`.braw`) Playback**: Dedicated `BrawPlayer` wrapping `BrawClipDecoder` for live BGRA8 (`Layout = 4`) GPU-accelerated playback with automatic half-res scaling above 2560 px while playing, full-res pause/step frames, Blackmagic Film Gen5 → Rec.709 auto-LUT support, `CameraType` in file info, and full-res screenshots.
+- **Blackmagic RAW SDK Download Dialog**: Friendly monochrome dialog prompting users to install the free Blackmagic RAW Player / SDK from Blackmagic Design when `BlackmagicRawAPI.dll` is not installed.
+- **Windows Taskbar Status (`ITaskbarList3`)**: Live playback progress bar and play/pause overlay badge on the taskbar button.
+
 ## [0.7.0 Beta] - 2026-12-30
 
 ### Added

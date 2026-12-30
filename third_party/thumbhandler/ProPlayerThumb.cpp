@@ -8,6 +8,7 @@
 
 #include <algorithm>
 #include <atomic>
+#include <cerrno>
 #include <cmath>
 #include <cstdint>
 #include <cstring>
@@ -266,11 +267,11 @@ float SdRotatedEllipse(float px, float py, float cx, float cy, float rx, float r
     return f / gLen;
 }
 
-// Exact signed distance to a 4-vertex polygon (negative inside, positive outside).
-float SdQuad(float px, float py, const float vx[4], const float vy[4]) {
+// Exact signed distance to a closed polygon (negative inside, positive outside).
+float SdPolygon(float px, float py, const float* vx, const float* vy, int count) {
     float d2 = 1e20f;
     float s = 1.0f;
-    for (int i = 0, j = 3; i < 4; j = i, ++i) {
+    for (int i = 0, j = count - 1; i < count; j = i, ++i) {
         const float ex = vx[j] - vx[i];
         const float ey = vy[j] - vy[i];
         const float wx = px - vx[i];
@@ -291,6 +292,21 @@ float SdQuad(float px, float py, const float vx[4], const float vy[4]) {
     return s * std::sqrt(d2);
 }
 
+void EvalCubicBezier(
+    float x0, float y0, float x1, float y1, float x2, float y2, float x3, float y3,
+    float t, float& ox, float& oy)
+{
+    const float u = 1.0f - t;
+    const float u2 = u * u;
+    const float t2 = t * t;
+    const float w0 = u2 * u;
+    const float w1 = 3.0f * u2 * t;
+    const float w2 = 3.0f * u * t2;
+    const float w3 = t2 * t;
+    ox = w0 * x0 + w1 * x1 + w2 * x2 + w3 * x3;
+    oy = w0 * y0 + w1 * y1 + w2 * y2 + w3 * y3;
+}
+
 uint8_t ToByte(float v) {
     const int iv = static_cast<int>(std::lround(Clamp01(v) * 255.0f));
     return static_cast<uint8_t>(std::max(0, std::min(255, iv)));
@@ -303,57 +319,62 @@ HRESULT RenderAudioTile(UINT cx, HBITMAP* phbmp, WTS_ALPHATYPE* pdwAlpha) {
 
     const float size    = static_cast<float>(cx);
     const float center  = size * 0.5f;
-    const float pad     = (cx >= 32) ? std::max(1.0f, size * 0.045f) : 0.0f;
+    const float pad     = (cx >= 32) ? std::max(1.0f, size * 0.03125f) : 0.0f;
     const float half    = std::max(1.0f, center - pad);
-    const float tileR   = half * 0.38f;
+    const float tileR   = half * 0.45f;
     const float borderW = (cx >= 128) ? 1.25f : 1.0f;
 
-    // Normalize note coordinates so glyph spans ~52% width and ~58% height cleanly at any size.
-    const float ns = half * 1.15f;
-    const float invNs = 1.0f / ns;
-    const float rStem = std::max(0.046f, 0.90f * invNs);
+    // Design-space scale (256-unit grid matching icons/file_audio.ico).
+    const float scale = size / 256.0f;
+    const float invScale = 1.0f / scale;
 
-    // Notehead angle: -20 deg (classic slight upward slant).
+    // Notehead tilted -20 deg centered at (102, 174), semi-axes (30, 21).
     const float cosA = 0.93969262f;
     const float sinA = -0.34202014f;
 
-    // Slanted rounded top beam quad (inset by corner radius rCorner).
-    const float rCorner = 0.025f;
-    const float beamLeftX  = -0.145f - rStem;
-    const float beamRightX =  0.395f + rStem;
-    const float beamSlope  = (-0.410f - (-0.310f)) / (0.395f - (-0.145f));
-    const float beamThick  = 0.155f;
-    const float beamTopL   = -0.398f + (beamLeftX  - (-0.145f)) * beamSlope;
-    const float beamTopR   = -0.398f + (beamRightX - (-0.145f)) * beamSlope;
+    // Stem: rounded vertical capsule from (124, 66) to (124, 162), half-width >= 8 design units.
+    const float stemHalfW = std::max(8.0f, 0.85f * invScale);
 
-    const float qx[4] = {
-        beamLeftX + rCorner,
-        beamRightX - rCorner,
-        beamRightX - rCorner,
-        beamLeftX + rCorner,
-    };
-    const float qy[4] = {
-        beamTopL + rCorner,
-        beamTopR + rCorner,
-        beamTopR + beamThick - rCorner,
-        beamTopL + beamThick - rCorner,
-    };
+    // Precompute closed polygon for the graceful curved single eighth-note flag.
+    constexpr int kSegs = 12;
+    constexpr int kFlagPts = kSegs * 4;
+    float flagX[kFlagPts];
+    float flagY[kFlagPts];
+    int n = 0;
+    for (int i = 0; i < kSegs; ++i) {
+        const float t = static_cast<float>(i) / static_cast<float>(kSegs);
+        EvalCubicBezier(124.0f, 58.0f, 132.0f, 82.0f, 190.0f, 84.0f, 180.0f, 134.0f, t, flagX[n], flagY[n]);
+        ++n;
+    }
+    for (int i = 0; i < kSegs; ++i) {
+        const float t = static_cast<float>(i) / static_cast<float>(kSegs);
+        EvalCubicBezier(180.0f, 134.0f, 176.0f, 149.0f, 169.0f, 158.0f, 161.0f, 163.0f, t, flagX[n], flagY[n]);
+        ++n;
+    }
+    for (int i = 0; i < kSegs; ++i) {
+        const float t = static_cast<float>(i) / static_cast<float>(kSegs);
+        EvalCubicBezier(161.0f, 163.0f, 166.0f, 143.0f, 165.0f, 122.0f, 153.0f, 108.0f, t, flagX[n], flagY[n]);
+        ++n;
+    }
+    for (int i = 0; i < kSegs; ++i) {
+        const float t = static_cast<float>(i) / static_cast<float>(kSegs);
+        EvalCubicBezier(153.0f, 108.0f, 145.0f, 99.0f, 136.0f, 95.0f, 124.0f, 93.0f, t, flagX[n], flagY[n]);
+        ++n;
+    }
 
-    // Base dark glass (#14161E), subtle inner glass highlight, #26FFFFFF border, #EDF0F5 note.
-    const float borderBaseA = static_cast<float>(0x26) / 255.0f;
-    constexpr float kNoteR = 237.0f / 255.0f;
-    constexpr float kNoteG = 240.0f / 255.0f;
-    constexpr float kNoteB = 245.0f / 255.0f;
+    // Dark tile gradient (#181B24 -> #0C0E13), subtle #18FFFFFF border, #F4F6FA single eighth note.
+    const float borderBaseA = static_cast<float>(0x18) / 255.0f;
+    constexpr float kNoteR = 244.0f / 255.0f;
+    constexpr float kNoteG = 246.0f / 255.0f;
+    constexpr float kNoteB = 250.0f / 255.0f;
 
     for (UINT y = 0; y < cx; ++y) {
         const float dy = (static_cast<float>(y) + 0.5f) - center;
-        const float ny = dy * invNs;
+        const float gy = (static_cast<float>(y) + 0.5f) * invScale;
         const float vGrad = Clamp01((dy + half) / (2.0f * half));
-        // Subtle vertical glass sheen centered around #14161E (20, 22, 30).
-        const float sheen = 1.0f - vGrad;
-        const float bgR = (20.0f + 7.0f * sheen - 2.0f * vGrad) / 255.0f;
-        const float bgG = (22.0f + 8.0f * sheen - 2.0f * vGrad) / 255.0f;
-        const float bgB = (30.0f + 10.0f * sheen - 2.0f * vGrad) / 255.0f;
+        const float bgR = (24.0f + (12.0f - 24.0f) * vGrad) / 255.0f;
+        const float bgG = (27.0f + (14.0f - 27.0f) * vGrad) / 255.0f;
+        const float bgB = (36.0f + (19.0f - 36.0f) * vGrad) / 255.0f;
 
         uint8_t* row = bits + static_cast<size_t>(y) * cx * 4;
         for (UINT x = 0; x < cx; ++x) {
@@ -374,7 +395,7 @@ HRESULT RenderAudioTile(UINT cx, HBITMAP* phbmp, WTS_ALPHATYPE* pdwAlpha) {
             float outB = bgB * tileCov;
             float outA = tileCov;
 
-            // Subtle inner 1px border (#26FFFFFF).
+            // Very subtle inner 1px border (#18FFFFFF).
             const float innerCov = Clamp01(0.5f - (dTile + borderW));
             const float borderCov = std::max(0.0f, tileCov - innerCov);
             if (borderCov > 0.0f) {
@@ -386,15 +407,13 @@ HRESULT RenderAudioTile(UINT cx, HBITMAP* phbmp, WTS_ALPHATYPE* pdwAlpha) {
                 outA = ba + outA * invBa;
             }
 
-            // Beamed double eighth-note SDF (converted back to pixel units for crisp AA).
-            const float nx = dx * invNs;
-            const float dHeadL = SdRotatedEllipse(nx, ny, -0.275f, 0.375f, 0.178f, 0.132f, cosA, sinA);
-            const float dHeadR = SdRotatedEllipse(nx, ny,  0.265f, 0.275f, 0.178f, 0.132f, cosA, sinA);
-            const float dStemL = SdSegment(nx, ny, -0.145f, 0.340f, -0.145f, -0.310f) - rStem;
-            const float dStemR = SdSegment(nx, ny,  0.395f, 0.240f,  0.395f, -0.410f) - rStem;
-            const float dBeam  = SdQuad(nx, ny, qx, qy) - rCorner;
+            // Single eighth-note SDF (notehead + vertical stem + curved flag).
+            const float gx = (static_cast<float>(x) + 0.5f) * invScale;
+            const float dHead = SdRotatedEllipse(gx, gy, 102.0f, 174.0f, 30.0f, 21.0f, cosA, sinA);
+            const float dStem = SdSegment(gx, gy, 124.0f, 162.0f, 124.0f, 66.0f) - stemHalfW;
+            const float dFlag = SdPolygon(gx, gy, flagX, flagY, kFlagPts);
 
-            const float dNotePx = std::min({ dHeadL, dHeadR, dStemL, dStemR, dBeam }) * ns;
+            const float dNotePx = std::min({ dHead, dStem, dFlag }) * scale;
             const float noteCov = Clamp01(0.5f - dNotePx) * tileCov;
             if (noteCov > 0.0f) {
                 const float invNa = 1.0f - noteCov;
@@ -830,18 +849,22 @@ HRESULT TryExtractEmbeddedJpeg(const std::wstring& path, UINT cx, HBITMAP* phbmp
 // ---------------------------------------------------------------------------
 
 struct FfShimApi {
-    using FnCreate  = void*   (__cdecl*)(void);
-    using FnDestroy = void    (__cdecl*)(void*);
-    using FnOpen    = int32_t (__cdecl*)(void*, const char*, int32_t);
-    using FnGetInfo = int32_t (__cdecl*)(void*, FFPInfo*);
-    using FnGrab    = int32_t (__cdecl*)(void*, int64_t, int32_t, int32_t, uint8_t*);
+    using FnCreate    = void*   (__cdecl*)(void);
+    using FnDestroy   = void    (__cdecl*)(void*);
+    using FnOpen      = int32_t (__cdecl*)(void*, const char*, int32_t);
+    using FnGetInfo   = int32_t (__cdecl*)(void*, FFPInfo*);
+    using FnGrab      = int32_t (__cdecl*)(void*, int64_t, int32_t, int32_t, uint8_t*);
+    using FnSeek      = int32_t (__cdecl*)(void*, int64_t);
+    using FnNextFrame = int32_t (__cdecl*)(void*, FFPFrame*);
 
-    HMODULE   module  = nullptr;
-    FnCreate  create  = nullptr;
-    FnDestroy destroy = nullptr;
-    FnOpen    open    = nullptr;
-    FnGetInfo getInfo = nullptr;
-    FnGrab    grab    = nullptr;
+    HMODULE     module    = nullptr;
+    FnCreate    create    = nullptr;
+    FnDestroy   destroy   = nullptr;
+    FnOpen      open      = nullptr;
+    FnGetInfo   getInfo   = nullptr;
+    FnGrab      grab      = nullptr;
+    FnSeek      seekUs    = nullptr;
+    FnNextFrame nextFrame = nullptr;
 };
 
 INIT_ONCE g_ffShimOnce = INIT_ONCE_STATIC_INIT;
@@ -857,23 +880,27 @@ BOOL CALLBACK InitFfShimCallback(PINIT_ONCE, PVOID, PVOID*) {
         LOAD_LIBRARY_SEARCH_DLL_LOAD_DIR | LOAD_LIBRARY_SEARCH_DEFAULT_DIRS);
     if (!mod) return TRUE;
 
-    auto create  = reinterpret_cast<FfShimApi::FnCreate>(GetProcAddress(mod, "ffp_create"));
-    auto destroy = reinterpret_cast<FfShimApi::FnDestroy>(GetProcAddress(mod, "ffp_destroy"));
-    auto open    = reinterpret_cast<FfShimApi::FnOpen>(GetProcAddress(mod, "ffp_open"));
-    auto getInfo = reinterpret_cast<FfShimApi::FnGetInfo>(GetProcAddress(mod, "ffp_get_info"));
-    auto grab    = reinterpret_cast<FfShimApi::FnGrab>(GetProcAddress(mod, "ffp_grab_bgra"));
+    auto create    = reinterpret_cast<FfShimApi::FnCreate>(GetProcAddress(mod, "ffp_create"));
+    auto destroy   = reinterpret_cast<FfShimApi::FnDestroy>(GetProcAddress(mod, "ffp_destroy"));
+    auto open      = reinterpret_cast<FfShimApi::FnOpen>(GetProcAddress(mod, "ffp_open"));
+    auto getInfo   = reinterpret_cast<FfShimApi::FnGetInfo>(GetProcAddress(mod, "ffp_get_info"));
+    auto grab      = reinterpret_cast<FfShimApi::FnGrab>(GetProcAddress(mod, "ffp_grab_bgra"));
+    auto seekUs    = reinterpret_cast<FfShimApi::FnSeek>(GetProcAddress(mod, "ffp_seek_us"));
+    auto nextFrame = reinterpret_cast<FfShimApi::FnNextFrame>(GetProcAddress(mod, "ffp_next_frame"));
 
     if (!create || !destroy || !open || !getInfo || !grab) {
         FreeLibrary(mod);
         return TRUE;
     }
 
-    g_ffShim.module  = mod;
-    g_ffShim.create  = create;
-    g_ffShim.destroy = destroy;
-    g_ffShim.open    = open;
-    g_ffShim.getInfo = getInfo;
-    g_ffShim.grab    = grab;
+    g_ffShim.module    = mod;
+    g_ffShim.create    = create;
+    g_ffShim.destroy   = destroy;
+    g_ffShim.open      = open;
+    g_ffShim.getInfo   = getInfo;
+    g_ffShim.grab      = grab;
+    g_ffShim.seekUs    = seekUs;
+    g_ffShim.nextFrame = nextFrame;
     return TRUE;
 }
 
@@ -927,6 +954,206 @@ void CopyRotatedBgra(
     }
 }
 
+// Sample a single plane (8-bit or 9..16-bit LSB-aligned LE) at (x, y).
+inline float SamplePlane(const uint8_t* base, int32_t stride, int32_t x, int32_t y, int32_t depth) {
+    if (depth > 8) {
+        const auto* row = reinterpret_cast<const uint16_t*>(base + static_cast<ptrdiff_t>(y) * stride);
+        return static_cast<float>(row[x]);
+    }
+    return static_cast<float>(base[static_cast<ptrdiff_t>(y) * stride + x]);
+}
+
+// Downscale an alpha-carrying FFPFrame into straight BGRA (preserving true alpha,
+// since ffp_grab_bgra forces alpha=255 for WinUI).
+bool GrabAlphaFrameBgra(
+    const FfShimApi* api,
+    void* handle,
+    int64_t targetUs,
+    UINT dstW,
+    UINT dstH,
+    std::vector<uint8_t>& outBgra)
+{
+    if (!api->seekUs || !api->nextFrame || dstW == 0 || dstH == 0) return false;
+
+    if (api->seekUs(handle, targetUs) < 0 && targetUs > 0) {
+        api->seekUs(handle, 0);
+    }
+
+    FFPFrame fr{};
+    bool gotFrame = false;
+    for (int i = 0; i < 400; ++i) {
+        const int32_t r = api->nextFrame(handle, &fr);
+        if (r == -EAGAIN) continue;
+        if (r == 0 || r < 0) break;
+        if (fr.pts_us >= targetUs) {
+            gotFrame = true;
+            break;
+        }
+    }
+    if (!gotFrame && targetUs > 0) {
+        if (api->seekUs(handle, 0) >= 0) {
+            for (int i = 0; i < 400; ++i) {
+                const int32_t r = api->nextFrame(handle, &fr);
+                if (r == -EAGAIN) continue;
+                if (r <= 0) break;
+                gotFrame = true;
+                break;
+            }
+        }
+    }
+    if (!gotFrame || fr.width <= 0 || fr.height <= 0 || !fr.has_alpha || !fr.data[0]) {
+        return false;
+    }
+
+    const int32_t srcW = fr.width;
+    const int32_t srcH = fr.height;
+    const bool isRgba = (fr.layout == 1);
+    const bool isYuva = (fr.layout == 0 && fr.plane_count >= 4 &&
+                         fr.alpha_plane >= 0 && fr.alpha_plane < 4 &&
+                         fr.data[1] && fr.data[2] && fr.data[fr.alpha_plane]);
+    if (!isRgba && !isYuva) return false;
+
+    // Color matrix constants matching VideoRenderer.cs.
+    float kr = 0.2126f, kb = 0.0722f;
+    switch (fr.color_space) {
+    case 9:
+    case 10:
+        kr = 0.2627f; kb = 0.0593f; break;
+    case 1:
+        kr = 0.2126f; kb = 0.0722f; break;
+    case 4:
+    case 5:
+    case 6:
+        kr = 0.299f; kb = 0.114f; break;
+    default:
+        if (srcH >= 720) { kr = 0.2126f; kb = 0.0722f; }
+        else { kr = 0.299f; kb = 0.114f; }
+        break;
+    }
+    const float kg = 1.0f - kr - kb;
+    const float rv = 2.0f * (1.0f - kr);
+    const float bu = 2.0f * (1.0f - kb);
+    const float gu = -(2.0f * kb * (1.0f - kb) / kg);
+    const float gv = -(2.0f * kr * (1.0f - kr) / kg);
+
+    const int32_t depth = std::max(8, std::min(16, fr.depth));
+    const float maxVal = static_cast<float>((1 << depth) - 1);
+    const float shiftScale = static_cast<float>(1 << (depth - 8));
+    const bool limited = (fr.color_range != 2); // 2 = AVCOL_RANGE_JPEG (full)
+    const int32_t ssW = std::max(1, fr.subsample_w);
+    const int32_t ssH = std::max(1, fr.subsample_h);
+    const int32_t cW = std::max(1, (srcW + ssW - 1) / ssW);
+    const int32_t cH = std::max(1, (srcH + ssH - 1) / ssH);
+
+    // Output premultiplied float RGBA accumulated during area downscale, packed to straight BGRA.
+    outBgra.resize(static_cast<size_t>(dstW) * dstH * 4);
+    const float sxRatio = static_cast<float>(srcW) / static_cast<float>(dstW);
+    const float syRatio = static_cast<float>(srcH) / static_cast<float>(dstH);
+
+    for (UINT dy = 0; dy < dstH; ++dy) {
+        const int32_t y0 = std::max(0, std::min(srcH - 1, static_cast<int32_t>(std::floor(dy * syRatio))));
+        const int32_t y1 = std::max(y0 + 1, std::min(srcH, static_cast<int32_t>(std::ceil((dy + 1) * syRatio))));
+        const int32_t stepY = std::max(1, (y1 - y0) / 6);
+
+        for (UINT dx = 0; dx < dstW; ++dx) {
+            const int32_t x0 = std::max(0, std::min(srcW - 1, static_cast<int32_t>(std::floor(dx * sxRatio))));
+            const int32_t x1 = std::max(x0 + 1, std::min(srcW, static_cast<int32_t>(std::ceil((dx + 1) * sxRatio))));
+            const int32_t stepX = std::max(1, (x1 - x0) / 6);
+
+            float sumR = 0.0f, sumG = 0.0f, sumB = 0.0f, sumA = 0.0f;
+            int count = 0;
+
+            for (int32_t sy = y0; sy < y1; sy += stepY) {
+                for (int32_t sx = x0; sx < x1; sx += stepX) {
+                    float r = 0.0f, g = 0.0f, b = 0.0f, a = 1.0f;
+                    if (isRgba) {
+                        const uint8_t* p = fr.data[0] + static_cast<ptrdiff_t>(sy) * fr.linesize[0] + sx * 4;
+                        r = p[0] / 255.0f;
+                        g = p[1] / 255.0f;
+                        b = p[2] / 255.0f;
+                        a = p[3] / 255.0f;
+                    } else {
+                        const int32_t cx = std::min(cW - 1, sx / ssW);
+                        const int32_t cy = std::min(cH - 1, sy / ssH);
+                        const float rawY = SamplePlane(fr.data[0], fr.linesize[0], sx, sy, depth);
+                        const float rawU = SamplePlane(fr.data[1], fr.linesize[1], cx, cy, depth);
+                        const float rawV = SamplePlane(fr.data[2], fr.linesize[2], cx, cy, depth);
+                        const float rawA = SamplePlane(fr.data[fr.alpha_plane], fr.linesize[fr.alpha_plane], sx, sy, depth);
+
+                        float yN, uN, vN;
+                        if (limited) {
+                            yN = (rawY - 16.0f * shiftScale) / (219.0f * shiftScale);
+                            uN = (rawU - 128.0f * shiftScale) / (224.0f * shiftScale);
+                            vN = (rawV - 128.0f * shiftScale) / (224.0f * shiftScale);
+                        } else {
+                            yN = rawY / maxVal;
+                            uN = (rawU - 128.0f * shiftScale) / maxVal;
+                            vN = (rawV - 128.0f * shiftScale) / maxVal;
+                        }
+                        r = Clamp01(yN + rv * vN);
+                        g = Clamp01(yN + gu * uN + gv * vN);
+                        b = Clamp01(yN + bu * uN);
+                        a = Clamp01(rawA / maxVal);
+                    }
+                    sumR += r * a;
+                    sumG += g * a;
+                    sumB += b * a;
+                    sumA += a;
+                    ++count;
+                }
+            }
+
+            const float invN = (count > 0) ? (1.0f / static_cast<float>(count)) : 0.0f;
+            const float pmR = sumR * invN;
+            const float pmG = sumG * invN;
+            const float pmB = sumB * invN;
+            const float avgA = sumA * invN;
+
+            // Convert premultiplied average to straight BGRA for rotation/compositing.
+            uint8_t* dst = &outBgra[(static_cast<size_t>(dy) * dstW + dx) * 4];
+            if (avgA > 1e-5f) {
+                dst[0] = ToByte(pmB / avgA);
+                dst[1] = ToByte(pmG / avgA);
+                dst[2] = ToByte(pmR / avgA);
+                dst[3] = ToByte(avgA);
+            } else {
+                dst[0] = dst[1] = dst[2] = dst[3] = 0;
+            }
+        }
+    }
+    return true;
+}
+
+// Composite straight BGRA pixels over a subtle dark/mid checkerboard (#2A2E38 / #1D2028, 10px squares).
+void CompositeOverCheckerboard(uint8_t* bgra, UINT width, UINT height) {
+    constexpr float kLightR = 0x2A / 255.0f;
+    constexpr float kLightG = 0x2E / 255.0f;
+    constexpr float kLightB = 0x38 / 255.0f;
+    constexpr float kDarkR  = 0x1D / 255.0f;
+    constexpr float kDarkG  = 0x20 / 255.0f;
+    constexpr float kDarkB  = 0x28 / 255.0f;
+    constexpr UINT  kCell   = 10U;
+
+    for (UINT y = 0; y < height; ++y) {
+        const UINT cy = y / kCell;
+        uint8_t* row = bgra + static_cast<size_t>(y) * width * 4;
+        for (UINT x = 0; x < width; ++x) {
+            const bool isLight = (((x / kCell) + cy) & 1U) == 0U;
+            const float bgR = isLight ? kLightR : kDarkR;
+            const float bgG = isLight ? kLightG : kDarkG;
+            const float bgB = isLight ? kLightB : kDarkB;
+
+            uint8_t* p = row + x * 4;
+            const float a = static_cast<float>(p[3]) / 255.0f;
+            const float invA = 1.0f - a;
+            p[0] = ToByte((static_cast<float>(p[0]) / 255.0f) * a + bgB * invA);
+            p[1] = ToByte((static_cast<float>(p[1]) / 255.0f) * a + bgG * invA);
+            p[2] = ToByte((static_cast<float>(p[2]) / 255.0f) * a + bgR * invA);
+            p[3] = 255;
+        }
+    }
+}
+
 HRESULT DecodeWithFfShim(const std::wstring& path, UINT cx, HBITMAP* phbmp, WTS_ALPHATYPE* pdwAlpha) {
     const FfShimApi* api = GetFfShim();
     if (!api) return E_FAIL;
@@ -961,14 +1188,20 @@ HRESULT DecodeWithFfShim(const std::wstring& path, UINT cx, HBITMAP* phbmp, WTS_
         targetUs = std::min<int64_t>((info.duration_us * 15) / 100, 5'000'000LL);
     }
 
-    std::vector<uint8_t> raw(static_cast<size_t>(grabW) * grabH * 4);
-    int32_t ret = api->grab(
-        handle, targetUs, static_cast<int32_t>(grabW), static_cast<int32_t>(grabH), raw.data());
-    if (ret <= 0 && targetUs > 0) {
-        ret = api->grab(
-            handle, 0, static_cast<int32_t>(grabW), static_cast<int32_t>(grabH), raw.data());
+    std::vector<uint8_t> raw;
+    bool compositedAlpha = false;
+    if (info.has_alpha != 0 && GrabAlphaFrameBgra(api, handle, targetUs, grabW, grabH, raw)) {
+        compositedAlpha = true;
+    } else {
+        raw.resize(static_cast<size_t>(grabW) * grabH * 4);
+        int32_t ret = api->grab(
+            handle, targetUs, static_cast<int32_t>(grabW), static_cast<int32_t>(grabH), raw.data());
+        if (ret <= 0 && targetUs > 0) {
+            ret = api->grab(
+                handle, 0, static_cast<int32_t>(grabW), static_cast<int32_t>(grabH), raw.data());
+        }
+        if (ret <= 0) return E_FAIL;
     }
-    if (ret <= 0) return E_FAIL;
 
     const int rot = (info.rotation == 90 || info.rotation == 180 || info.rotation == 270)
                     ? info.rotation : 0;
@@ -980,6 +1213,9 @@ HRESULT DecodeWithFfShim(const std::wstring& path, UINT cx, HBITMAP* phbmp, WTS_
     if (!hbmp) return E_OUTOFMEMORY;
 
     CopyRotatedBgra(raw.data(), grabW, grabH, rot, bits, outW, outH);
+    if (compositedAlpha) {
+        CompositeOverCheckerboard(bits, outW, outH);
+    }
     *phbmp = hbmp;
     *pdwAlpha = WTSAT_RGB;
     return S_OK;

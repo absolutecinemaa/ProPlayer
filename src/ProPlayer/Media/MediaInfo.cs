@@ -83,6 +83,7 @@ public sealed class MediaInfo
     public string AudioCodec { get; init; } = "";
     public int AudioChannels { get; init; }
     public int AudioSampleRate { get; init; }
+    public string CameraType { get; init; } = "";
 
     /// <summary>Width/height as they should be shown (rotation applied).</summary>
     public int DisplayWidth => (Rotation is 90 or 270) ? Height : Width;
@@ -143,6 +144,7 @@ public sealed class MediaInfo
         AudioCodec = codec,
         AudioChannels = channels,
         AudioSampleRate = sampleRate,
+        CameraType = CameraType,
     };
 
     private static string FormatAudioCodec(string? codec)

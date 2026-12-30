@@ -179,6 +179,7 @@
   "settings.checkerboard": "Schachbrettmuster für Alphakanal",
   "settings.save_projectors": "Projektoren beim Beenden merken",
   "settings.language": "Oberflächensprache",
+  "settings.default_apps": "Dateizuordnungen in Windows…",
   "settings.auto_apply_lut": "LUT für Log-Material automatisch anwenden",
   "settings.check_updates": "Beim Start nach Updates suchen",
   "settings.decode_note": "Decodierungseinstellungen gelten für die nächste geöffnete Datei.",

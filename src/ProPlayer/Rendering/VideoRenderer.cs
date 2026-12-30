@@ -85,7 +85,11 @@ public sealed class VideoRenderer : IDisposable
     private bool _hasAlpha;
     private int _colorSpace;
     private int _colorRange;
+    private int _colorTrc;
     private int _rotation;
+    private bool _swapChainIsHdr;
+
+    public bool IsHdrDisplay { get; private set; }
 
     private bool _initialized;
     private bool _checkerboard = true;
@@ -203,6 +207,7 @@ public sealed class VideoRenderer : IDisposable
             _lutSize = 0;
             _lutDomainMin = Vector3.Zero;
             _lutDomainMax = Vector3.One;
+            UpdateSwapChainColorSpace();
             return;
         }
 
@@ -241,6 +246,7 @@ public sealed class VideoRenderer : IDisposable
         _lutSize = size;
         _lutDomainMin = lut.DomainMin;
         _lutDomainMax = lut.DomainMax;
+        UpdateSwapChainColorSpace();
     }
 
     public VideoRenderer(SwapChainPanel panel)
@@ -353,8 +359,48 @@ public sealed class VideoRenderer : IDisposable
         _hasAlpha = info.HasAlpha;
         _colorSpace = info.ColorSpace;
         _colorRange = info.ColorRange;
+        _colorTrc = info.ColorTrc;
         _rotation = info.Rotation / 90;
         HasFrame = false;
+        UpdateSwapChainColorSpace();
+    }
+
+    private void UpdateSwapChainColorSpace()
+    {
+        if (!_initialized) return;
+        bool wantHdr = IsHdrDisplay && (_colorTrc is 16 or 18) && _lutSize == 0;
+        if (wantHdr == _swapChainIsHdr) return;
+
+        try
+        {
+            using var sc3 = _swapChain.QueryInterfaceOrNull<IDXGISwapChain3>();
+            if (sc3 is null)
+            {
+                _swapChainIsHdr = false;
+                return;
+            }
+
+            if (wantHdr)
+            {
+                var support = sc3.CheckColorSpaceSupport(ColorSpaceType.RgbFullG2084NoneP2020);
+                if ((support & SwapChainColorSpaceSupportFlags.Present) != 0)
+                {
+                    sc3.SetColorSpace1(ColorSpaceType.RgbFullG2084NoneP2020);
+                    _swapChainIsHdr = true;
+                    return;
+                }
+                _swapChainIsHdr = false;
+            }
+            else
+            {
+                sc3.SetColorSpace1(ColorSpaceType.RgbFullG22NoneP709);
+                _swapChainIsHdr = false;
+            }
+        }
+        catch
+        {
+            _swapChainIsHdr = false;
+        }
     }
 
     private void Init()
@@ -378,6 +424,23 @@ public sealed class VideoRenderer : IDisposable
         using var dxgiDevice = _device.QueryInterface<IDXGIDevice>();
         using var adapter = dxgiDevice.GetAdapter();
         using var factory = adapter.GetParent<IDXGIFactory2>();
+
+        try
+        {
+            if (adapter.EnumOutputs(0u, out var output).Success && output is not null)
+            {
+                using (output)
+                using (var output6 = output.QueryInterfaceOrNull<IDXGIOutput6>())
+                {
+                    if (output6 is not null)
+                        IsHdrDisplay = output6.Description1.ColorSpace == ColorSpaceType.RgbFullG2084NoneP2020;
+                }
+            }
+        }
+        catch
+        {
+            IsHdrDisplay = false;
+        }
 
         _width = Math.Max(1, (int)(_panel.ActualWidth * _panel.CompositionScaleX));
         _height = Math.Max(1, (int)(_panel.ActualHeight * _panel.CompositionScaleY));
@@ -540,6 +603,11 @@ public sealed class VideoRenderer : IDisposable
         _videoH = frame.Height;
         if (frame.ColorSpace != 0) _colorSpace = frame.ColorSpace;
         if (frame.ColorRange != 0) _colorRange = frame.ColorRange;
+        if (frame.ColorTrc != 0 && frame.ColorTrc != _colorTrc)
+        {
+            _colorTrc = frame.ColorTrc;
+            UpdateSwapChainColorSpace();
+        }
 
         int planes = frame.Layout is 1 or 4 ? 1 : frame.Planes.Length;
         bool wide = frame.Depth > 8;
@@ -883,6 +951,9 @@ public sealed class VideoRenderer : IDisposable
         bool limited = _colorRange != 2; // 2 = JPEG/full
         float bitFactor = _depth > 8 ? 65535f / ((1 << Math.Min(_depth, 16)) - 1) : 1f;
         bool lutOn = _lutSrv is not null && _lutSize > 1;
+        int hdrMode = (!lutOn && !_swapChainIsHdr && _colorTrc is 16 or 18)
+            ? (_colorTrc == 16 ? 1 : 2)
+            : 0;
         float lutScale = lutOn ? (_lutSize - 1) / (float)_lutSize : 0f;
         float lutBias = lutOn ? 0.5f / _lutSize : 0f;
         float dx = _lutDomainMax.X - _lutDomainMin.X;
@@ -897,7 +968,7 @@ public sealed class VideoRenderer : IDisposable
             Flags = new Vector4(_layout, limited ? 1f : 0f, bitFactor, _hasAlpha ? 1f : 0f),
             Extra = new Vector4(_rotation, checkerboard ? 1f : 0f, forceOpaqueBlack ? 1f : 0f, 0f),
             ViewRect = new Vector4(destX, destY, invDestW, invDestH),
-            LutParams = new Vector4(lutOn ? 1f : 0f, lutScale, lutBias, 0f),
+            LutParams = new Vector4(lutOn ? 1f : 0f, lutScale, lutBias, hdrMode),
             LutDomainMin = new Vector4(_lutDomainMin, 0f),
             LutDomainScale = new Vector4(
                 dx > 1e-6f ? 1f / dx : 0f,
@@ -961,7 +1032,7 @@ public sealed class VideoRenderer : IDisposable
         public Vector4 Flags;
         public Vector4 Extra;
         public Vector4 ViewRect;       // xy: dest origin (px), zw: inv dest size (1/dw, 1/dh)
-        public Vector4 LutParams;      // x: enabled (0/1), y: (size-1)/size, z: 0.5/size, w: 0
+        public Vector4 LutParams;      // x: enabled (0/1), y: (size-1)/size, z: 0.5/size, w: hdrMode (0=SDR, 1=PQ, 2=HLG)
         public Vector4 LutDomainMin;   // xyz: domain min, w: 0
         public Vector4 LutDomainScale; // xyz: 1/(domainMax - domainMin), w: 0
     }
@@ -1004,7 +1075,7 @@ public sealed class VideoRenderer : IDisposable
             float4 Flags;          // x layout, y limited, z bit factor, w has alpha
             float4 Extra;          // x rotation, y checker, z force opaque black (projectors)
             float4 ViewRect;       // xy dest origin (px), zw inv dest size (1/dw, 1/dh)
-            float4 LutParams;      // x enabled, y (size-1)/size, z 0.5/size, w unused
+            float4 LutParams;      // x enabled, y (size-1)/size, z 0.5/size, w hdrMode (0=SDR, 1=PQ, 2=HLG)
             float4 LutDomainMin;   // xyz domain min, w unused
             float4 LutDomainScale; // xyz 1/(domainMax - domainMin), w unused
         };
@@ -1034,6 +1105,82 @@ public sealed class VideoRenderer : IDisposable
             float2 q = floor(p / 24.0);
             float c = (fmod(q.x + q.y, 2.0) < 0.5) ? 0.085 : 0.125;
             return c.xxx;
+        }
+
+        float HighlightShoulder(float x, float knee)
+        {
+            if (x <= 0.0) return 0.0;
+            if (x <= knee) return x;
+            float t = x - knee;
+            float s = 1.0 - knee;
+            return knee + s * (t / (t + s));
+        }
+
+        float3 HdrToSdrRec709(float3 c, int hdrMode)
+        {
+            float3 lin2020 = float3(0.0, 0.0, 0.0);
+            if (hdrMode == 1)
+            {
+                // SMPTE ST.2084 PQ EOTF scaled to 203-nit ITU-R BT.2408 SDR reference white.
+                float m1 = 2610.0 / 16384.0;
+                float m2 = (2523.0 / 4096.0) * 128.0;
+                float c1 = 3424.0 / 4096.0;
+                float c2 = (2413.0 / 4096.0) * 32.0;
+                float c3 = (2392.0 / 4096.0) * 32.0;
+                float3 vp = pow(saturate(c), 1.0 / m2);
+                float3 num = max(vp - c1, 0.0);
+                float3 den = max(c2 - c3 * vp, 1e-6);
+                lin2020 = pow(max(num / den, 0.0), 1.0 / m1) * (10000.0 / 203.0);
+            }
+            else
+            {
+                // ITU-R BT.2100 HLG inverse OETF + 1000-nit OOTF scaled to 203-nit SDR white.
+                float hlgA = 0.17883277;
+                float hlgB = 0.28466892;
+                float hlgC = 0.55991073;
+                float3 v = saturate(c);
+                float3 loS = (v * v) / 3.0;
+                float3 hiS = (exp((v - hlgC) / hlgA) + hlgB) / 12.0;
+                float3 scene = float3(
+                    v.r <= 0.5 ? loS.r : hiS.r,
+                    v.g <= 0.5 ? loS.g : hiS.g,
+                    v.b <= 0.5 ? loS.b : hiS.b);
+                float yScene = dot(scene, float3(0.2627, 0.6780, 0.0593));
+                float ootf = (yScene > 1e-6) ? (pow(yScene, 0.2) * (1000.0 / 203.0)) : 0.0;
+                lin2020 = scene * ootf;
+            }
+
+            // BT.2020 -> BT.709 linear gamut conversion (D65).
+            float3 lin709 = float3(
+                dot(lin2020, float3( 1.660491, -0.587641, -0.072850)),
+                dot(lin2020, float3(-0.124550,  1.132900, -0.008349)),
+                dot(lin2020, float3(-0.018151, -0.100579,  1.118730)));
+
+            // Gamut-safe compression toward Rec.709 luminance.
+            float luma = dot(lin709, float3(0.2126, 0.7152, 0.0722));
+            if (luma <= 0.0)
+                return float3(0.0, 0.0, 0.0);
+            float minC = min(lin709.r, min(lin709.g, lin709.b));
+            if (minC < 0.0)
+            {
+                float t = luma / (luma - minC);
+                lin709 = lerp(luma.xxx, lin709, t);
+            }
+
+            // Smooth C1 rational highlight roll-off (identity up to 0.55, asymptotic to 1.0).
+            float3 mapped = float3(
+                HighlightShoulder(lin709.r, 0.55),
+                HighlightShoulder(lin709.g, 0.55),
+                HighlightShoulder(lin709.b, 0.55));
+
+            // ITU-R BT.709 OETF.
+            float3 l = saturate(mapped);
+            float3 lo = 4.5 * l;
+            float3 hi = 1.09929682680944 * pow(max(l, 0.0), 0.45) - 0.09929682680944;
+            return float3(
+                l.r < 0.018053968510807 ? lo.r : hi.r,
+                l.g < 0.018053968510807 ? lo.g : hi.g,
+                l.b < 0.018053968510807 ? lo.b : hi.b);
         }
 
         float4 PSMain(VSOut i) : SV_Target
@@ -1115,6 +1262,13 @@ public sealed class VideoRenderer : IDisposable
                 rgb = texLut.SampleLevel(samp, uvw, 0.0).rgb;
                 if (isPremul)
                     rgb *= a;
+            }
+            else if (LutParams.w > 0.5)
+            {
+                int hdrMode = (int)(LutParams.w + 0.5);
+                float3 hdrRgb = isPremul ? ((a > 0.0001) ? (rgb / a) : float3(0.0, 0.0, 0.0)) : rgb;
+                hdrRgb = HdrToSdrRec709(hdrRgb, hdrMode);
+                rgb = isPremul ? (hdrRgb * a) : hdrRgb;
             }
 
             float3 premulRgb = isPremul ? rgb : rgb * a;

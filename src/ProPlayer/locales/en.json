@@ -179,6 +179,7 @@
   "settings.checkerboard": "Checkerboard background for alpha",
   "settings.save_projectors": "Restore projectors on exit",
   "settings.language": "Interface language",
+  "settings.default_apps": "File associations in Windows…",
   "settings.auto_apply_lut": "Auto-apply LUT for Log footage",
   "settings.check_updates": "Check for updates on startup",
   "settings.decode_note": "Decoding settings apply to the next opened file.",

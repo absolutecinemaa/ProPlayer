@@ -317,10 +317,6 @@ public static partial class LutEngine
 
         if (!string.IsNullOrWhiteSpace(mediaPath))
         {
-            // 1) Sony NonRealTimeMeta XML sidecar (FX3/FX6/A7SIII/ZV-E1/Venice).
-            if (TryDetectFromSonySidecar(mediaPath, out string? sidecarLutId))
-                return sidecarLutId;
-
             string ext = "";
             string fileName = "";
             try
@@ -333,14 +329,18 @@ public static partial class LutEngine
                 // Ignore malformed paths.
             }
 
+            // Blackmagic RAW SDK already applies the clip's native color/gamma metadata during decode.
+            if (string.Equals(ext, ".braw", StringComparison.OrdinalIgnoreCase))
+                return null;
+
+            // 1) Sony NonRealTimeMeta XML sidecar (FX3/FX6/A7SIII/ZV-E1/Venice).
+            if (TryDetectFromSonySidecar(mediaPath, out string? sidecarLutId))
+                return sidecarLutId;
+
             // 2) Filename hints for camera-log recordings (guarded with separators/boundaries).
             string? fileHint = DetectFromFilename(fileName);
             if (fileHint is not null)
                 return fileHint;
-
-            // 3) Blackmagic RAW container.
-            if (string.Equals(ext, ".braw", StringComparison.OrdinalIgnoreCase))
-                return "bmd5";
         }
 
         // 4) Container / codec metadata hints.

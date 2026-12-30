@@ -179,6 +179,7 @@
   "settings.checkerboard": "Fondo de ajedrez para canal alfa",
   "settings.save_projectors": "Guardar proyectores al salir",
   "settings.language": "Idioma de la interfaz",
+  "settings.default_apps": "Asociaciones de archivos en Windows…",
   "settings.auto_apply_lut": "Aplicar LUT automáticamente en video Log",
   "settings.check_updates": "Buscar actualizaciones al iniciar",
   "settings.decode_note": "Los ajustes de decodificación se aplican al siguiente archivo.",

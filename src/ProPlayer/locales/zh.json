@@ -179,6 +179,7 @@
   "settings.checkerboard": "Alpha 通道棋盘格背景",
   "settings.save_projectors": "退出时保存投影显示器",
   "settings.language": "界面语言",
+  "settings.default_apps": "在 Windows 中设置文件关联…",
   "settings.auto_apply_lut": "为 Log 视频自动应用 LUT",
   "settings.check_updates": "启动时检查更新",
   "settings.decode_note": "解码设置将在下次打开文件时生效。",
