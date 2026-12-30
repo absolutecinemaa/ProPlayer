@@ -98,6 +98,7 @@ public sealed partial class MainWindow : Window
     private readonly DispatcherQueueTimer _thumbDebounceTimer;
     private readonly DispatcherQueueTimer _initialActivateTimer;
     private readonly DispatcherQueueTimer _shuttleTimer;
+    private readonly DispatcherQueueTimer _volPercentHideTimer;
 
     private readonly bool _warmStartEnabled;
     private bool _forceExit;
@@ -420,6 +421,7 @@ public sealed partial class MainWindow : Window
         _thumbDebounceTimer = CreateTimer(TimeSpan.FromMilliseconds(220), OnThumbDebounceTick);
         _initialActivateTimer = CreateTimer(TimeSpan.FromMilliseconds(280), CompleteInitialActivate);
         _shuttleTimer = CreateTimer(TimeSpan.FromMilliseconds(60), OnShuttleTick);
+        _volPercentHideTimer = CreateTimer(TimeSpan.FromMilliseconds(1200), () => VolumePercentText.Opacity = 0);
 
         Root.Loaded += OnRootLoaded;
         Root.SizeChanged += (_, _) =>
@@ -5304,19 +5306,37 @@ public sealed partial class MainWindow : Window
         _settings.Volume = _volume;
         SettingsStore.Save(_settings);
         ApplyVolumeToPlayer();
+        ShowInlineVolumePercent(_muted ? 0f : _volume);
     }
 
     private void AdjustVolume(float delta, bool withHud = true)
     {
-        float next = Math.Clamp(_volume + delta, 0f, 3f);
+        float raw = _volume + delta;
+        // Soft magnetic detent at 100% when crossing unity via wheel/keys
+        if ((_volume < 0.99f && raw > 1.01f && raw < 1.08f) || (_volume > 1.01f && raw < 0.99f && raw > 0.92f))
+            raw = 1f;
+        float next = Math.Clamp(raw, 0f, 3f);
         if (next > 0f && _muted) _muted = false;
         _volume = next;
         VolumeBar.Volume = _volume;
         _settings.Volume = _volume;
         SettingsStore.Save(_settings);
         ApplyVolumeToPlayer();
+        ShowInlineVolumePercent(_muted ? 0f : _volume);
         if (withHud)
             ShowHud(CurrentVolumeGlyph(), $"{(int)Math.Round((_muted ? 0f : _volume) * 100f)}%");
+    }
+
+    private void ShowInlineVolumePercent(float vol)
+    {
+        int pct = (int)Math.Round(Math.Clamp(vol, 0f, 3f) * 100f);
+        VolumePercentText.Text = $"{pct}%";
+        VolumePercentText.Foreground = pct > 100
+            ? new SolidColorBrush(Color.FromArgb(0xFF, 0xF5, 0xB8, 0x41))
+            : new SolidColorBrush(Color.FromArgb(0xDD, 0xD8, 0xDE, 0xE8));
+        VolumePercentText.Opacity = 1.0;
+        _volPercentHideTimer.Stop();
+        _volPercentHideTimer.Start();
     }
 
     private void OnVolumeOptionsFlyoutOpening(object sender, object e)

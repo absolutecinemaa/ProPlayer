@@ -111,7 +111,7 @@ public sealed partial class VolumeBar : UserControl
         SetExpanded(true);
         SetThumbState(ThumbVisualState.Dragging);
 
-        float next = ComputeVolume(point.Position.X);
+        float next = ComputeVolume(point.Position.X, snapToUnity: !IsCtrlDown());
         _volume = next;
         UpdateVisuals();
 
@@ -234,10 +234,14 @@ public sealed partial class VolumeBar : UserControl
         return (float)(1.0 + ((f - UnityFraction) / BoostFraction) * (MaxVolume - 1f));
     }
 
-    private float ComputeVolume(double rawX)
+    private const double UnitySnapRadiusPx = 7.0;
+
+    private float ComputeVolume(double rawX, bool snapToUnity = true)
     {
         double width = TrackHost.ActualWidth;
         if (width <= 0.0 || double.IsNaN(rawX)) return 0f;
+        if (snapToUnity && Math.Abs(rawX - UnityFraction * width) <= UnitySnapRadiusPx)
+            return 1f;
         return FractionToVolume(rawX / width);
     }
 

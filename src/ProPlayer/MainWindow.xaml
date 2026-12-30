@@ -735,6 +735,15 @@
                                 <controls:VolumeIconView x:Name="VolumeIcon" />
                             </Button>
                             <controls:VolumeBar x:Name="VolumeBar" VerticalAlignment="Center" />
+                            <TextBlock x:Name="VolumePercentText"
+                                       Style="{StaticResource MonoTimeTextStyle}"
+                                       FontSize="11.5"
+                                       Foreground="#D8DEE8"
+                                       VerticalAlignment="Center"
+                                       MinWidth="34"
+                                       Opacity="0"
+                                       IsHitTestVisible="False"
+                                       Text="100%" />
                         </StackPanel>
 
                         <!-- Center: Transport (video/audio or photo) -->
