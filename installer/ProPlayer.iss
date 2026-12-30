@@ -128,7 +128,7 @@ Name: "associmage"; Description: "{cm:TaskAssocImage}"; GroupDescription: "{cm:T
 Name: "regthumbs"; Description: "{cm:TaskRegThumbs}"; GroupDescription: "{cm:TaskGroupIntegration}"
 
 [Files]
-Source: "{#SourceDir}\*"; DestDir: "{app}"; Flags: ignoreversion recursesubdirs createallsubdirs
+Source: "{#SourceDir}\*"; DestDir: "{app}"; Flags: ignoreversion recursesubdirs createallsubdirs restartreplace
 
 [Icons]
 Name: "{group}\{#MyAppName}"; Filename: "{app}\{#MyAppExeName}"
