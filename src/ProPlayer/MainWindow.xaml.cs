@@ -298,6 +298,7 @@ public sealed partial class MainWindow : Window
     private int _toastCollapseGen;
     private int _hudGen;
     private int _hudCollapseGen;
+    private bool _hudStickyPause;
     private int _drawerGen;
     private int _thumbGen;
 
@@ -2772,14 +2773,17 @@ public sealed partial class MainWindow : Window
         _smtc.SetPlaybackState(playing, true);
         _taskbar?.SetPlaybackState(hasMedia: true, isPlaying: playing);
         AnimatePlayButtonPulse();
-        // Do NOT wake hidden chrome on Space / Pause / Video tap: keep the rest of the UI hidden
-        // and pin the center Pause badge while paused.
+        // Do NOT wake hidden chrome on Space / Pause / Video tap:
+        // pin the center Pause icon ONLY when pause is triggered while UI chrome is already hidden.
         if (withHud)
         {
-            ShowHud(playing ? PlayGlyph : PauseGlyph, label: null, sticky: !playing);
+            bool pinPause = !playing && !_chromeVisible;
+            _hudStickyPause = pinPause;
+            ShowHud(playing ? PlayGlyph : PauseGlyph, label: null, sticky: pinPause);
         }
         else if (playing && CenterHud.Visibility == Visibility.Visible)
         {
+            _hudStickyPause = false;
             FadeOutHud();
         }
         if (playing && _chromeVisible)
@@ -2997,9 +3001,16 @@ public sealed partial class MainWindow : Window
             return;
         }
 
-        // Keyboard arrows (← / →, with or without Shift): 2× -> 4× -> 8× shuttle by hold duration.
-        // If playing: play/shuttle without pausing; if paused: scrub frames without starting playback.
-        float targetSpeed = elapsed >= 2.2 ? 8f : (elapsed >= 1.15 ? 4f : 2f);
+        // Keyboard arrows while playing: continuous real shuttle 2× -> (+2s) 4× -> (+2s, >5m) 8× -> (+2s, >20m) 16×.
+        double holdDur = elapsed - threshold;
+        double durSec = ActiveDurationUs / 1_000_000.0;
+        float targetSpeed = 2f;
+        if (holdDur >= 6.0 && durSec > 1200.0)
+            targetSpeed = 16f;
+        else if (holdDur >= 4.0 && durSec > 300.0)
+            targetSpeed = 8f;
+        else if (holdDur >= 2.0)
+            targetSpeed = 4f;
 
         if (!_holdShuttleActive)
         {
@@ -3015,7 +3026,8 @@ public sealed partial class MainWindow : Window
         double dt = Math.Clamp(now - _lastShuttleTickSec, 0.01, 0.25);
         _lastShuttleTickSec = now;
 
-        bool useRate = _savedShuttleWasPlaying && _holdDir > 0 && targetSpeed <= 2.01f && _player is not null;
+        // Forward 2× and 4× use real continuous playback rate (smooth real frames + audio, no keyframe jumping).
+        bool useRate = _savedShuttleWasPlaying && _holdDir > 0 && targetSpeed <= 4.01f && _player is not null;
         if (useRate)
         {
             if (!_shuttleUsingRate || MathF.Abs(_holdCurrentSpeed - targetSpeed) > 0.01f)
@@ -5652,6 +5664,11 @@ public sealed partial class MainWindow : Window
         if (!_chromeVisible)
         {
             _chromeVisible = true;
+            if (_hudStickyPause)
+            {
+                _hudStickyPause = false;
+                FadeOutHud();
+            }
             _chromeAnimStart = _chromeOpacity;
             _chromeAnimTarget = 1f;
             _chromeAnimStartTime = _animClock.Elapsed.TotalSeconds;
@@ -5743,23 +5760,49 @@ public sealed partial class MainWindow : Window
 
     private void ShowHud(string glyph, string? label = null, bool sticky = false)
     {
+        if (!sticky)
+            _hudStickyPause = false;
         CenterHud.Background = _settings.SolidFillUi
             ? SolidFillBarBrush
             : new SolidColorBrush(Color.FromArgb(0xC8, 0x09, 0x0B, 0x10));
 
+        bool isPlayGlyph = glyph == PlayGlyph;
         HudIcon.Glyph = glyph;
+        HudPlayVector.Visibility = isPlayGlyph ? Visibility.Visible : Visibility.Collapsed;
+        HudIcon.Visibility = isPlayGlyph ? Visibility.Collapsed : Visibility.Visible;
+
         if (string.IsNullOrEmpty(label))
         {
             HudText.Visibility = Visibility.Collapsed;
-            CenterHud.Padding = new Thickness(28, 28, 28, 28);
+            HudContentPanel.Spacing = 0;
+            CenterHud.Width = 96;
+            CenterHud.Height = 96;
+            CenterHud.MinWidth = 96;
+            CenterHud.MinHeight = 96;
+            CenterHud.Padding = new Thickness(0);
             CenterHud.CornerRadius = new CornerRadius(48);
+            HudPlayVector.Width = 40;
+            HudPlayVector.Height = 40;
+            HudPlayVector.Margin = new Thickness(4, 0, 0, 0);
+            HudIcon.FontSize = 34;
+            HudIcon.Margin = new Thickness(0, 1, 0, 0);
         }
         else
         {
             HudText.Text = label;
             HudText.Visibility = Visibility.Visible;
-            CenterHud.Padding = new Thickness(28, 20, 28, 20);
-            CenterHud.CornerRadius = new CornerRadius(28);
+            HudContentPanel.Spacing = 12;
+            CenterHud.Width = double.NaN;
+            CenterHud.Height = double.NaN;
+            CenterHud.MinWidth = 116;
+            CenterHud.MinHeight = 68;
+            CenterHud.Padding = new Thickness(24, 16, 26, 16);
+            CenterHud.CornerRadius = new CornerRadius(24);
+            HudPlayVector.Width = 24;
+            HudPlayVector.Height = 24;
+            HudPlayVector.Margin = new Thickness(0, 0, 0, 0);
+            HudIcon.FontSize = 24;
+            HudIcon.Margin = new Thickness(0, 1, 0, 0);
         }
 
         _hudGen++;
@@ -5957,6 +6000,15 @@ public sealed partial class MainWindow : Window
         }
 
         if (!HasActiveMedia) return;
+
+        // When paused: single-frame step (or ±1s with Shift) without any 2×/4×/8× acceleration.
+        if (!IsAnyPlaying)
+        {
+            if (shift) SeekBy(dir * 1_000_000.0, withHud: true);
+            else Step(dir, withHud: true, pauseIfPlaying: false);
+            e.Handled = true;
+            return;
+        }
 
         if (_holdDir != dir || !_holdFromKeyboard)
         {

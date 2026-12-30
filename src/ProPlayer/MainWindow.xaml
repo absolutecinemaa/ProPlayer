@@ -1305,26 +1305,60 @@
             </Grid>
         </Canvas>
 
-        <!-- Center transient HUD feedback (clean smoked dark badge, no GPU blur lag) -->
+        <!-- Center transient HUD feedback (clean smoked dark badge, optically centered) -->
         <Border x:Name="CenterHud"
                 HorizontalAlignment="Center"
                 VerticalAlignment="Center"
                 MinWidth="96"
                 MinHeight="96"
-                CornerRadius="28"
+                CornerRadius="48"
                 Background="#C8090B10"
                 BackgroundSizing="OuterBorderEdge"
                 BorderThickness="0"
-                Padding="26,20"
+                Padding="0"
                 IsHitTestVisible="False"
                 Visibility="Collapsed">
-            <StackPanel Orientation="Horizontal" Spacing="12" HorizontalAlignment="Center" VerticalAlignment="Center">
-                <FontIcon x:Name="HudIcon" Glyph="&#xE768;" FontSize="36" Foreground="{StaticResource PlayerText}" />
+            <StackPanel x:Name="HudContentPanel"
+                        Orientation="Horizontal"
+                        Spacing="12"
+                        HorizontalAlignment="Center"
+                        VerticalAlignment="Center">
+                <Viewbox x:Name="HudPlayVector"
+                         Width="40" Height="40"
+                         Margin="4,0,0,0"
+                         HorizontalAlignment="Center"
+                         VerticalAlignment="Center"
+                         Visibility="Collapsed">
+                    <Canvas Width="24" Height="24">
+                        <Path Fill="{StaticResource PlayerText}">
+                            <Path.Data>
+                                <PathGeometry>
+                                    <PathGeometry.Figures>
+                                        <PathFigure StartPoint="7.5,4.8" IsClosed="True" IsFilled="True">
+                                            <BezierSegment Point1="6.6,4.25" Point2="5.5,4.9" Point3="5.5,5.95" />
+                                            <LineSegment Point="5.5,18.05" />
+                                            <BezierSegment Point1="5.5,19.1" Point2="6.6,19.75" Point3="7.5,19.2" />
+                                            <LineSegment Point="18.8,13.15" />
+                                            <BezierSegment Point1="19.75,12.63" Point2="19.75,11.37" Point3="18.8,10.85" />
+                                        </PathFigure>
+                                    </PathGeometry.Figures>
+                                </PathGeometry>
+                            </Path.Data>
+                        </Path>
+                    </Canvas>
+                </Viewbox>
+                <FontIcon x:Name="HudIcon"
+                          Glyph="&#xE768;"
+                          FontSize="34"
+                          Foreground="{StaticResource PlayerText}"
+                          HorizontalAlignment="Center"
+                          VerticalAlignment="Center" />
                 <TextBlock x:Name="HudText"
-                           FontSize="19"
+                           FontSize="18"
                            FontWeight="SemiBold"
                            Foreground="{StaticResource PlayerText}"
                            VerticalAlignment="Center"
+                           Margin="0,-1,0,0"
                            Visibility="Collapsed" />
             </StackPanel>
         </Border>

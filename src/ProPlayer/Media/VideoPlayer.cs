@@ -504,7 +504,7 @@ public sealed class VideoPlayer : IDisposable
     public void SetPlaybackRate(float rate)
     {
         if (!float.IsFinite(rate)) rate = 1f;
-        float clamped = Math.Clamp(rate, 0.25f, 2.5f);
+        float clamped = Math.Clamp(rate, 0.25f, 4.0f);
 
         AudioEngine? audio;
         lock (_lock)
