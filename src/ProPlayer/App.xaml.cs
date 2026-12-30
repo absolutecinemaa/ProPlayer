@@ -29,15 +29,23 @@ public partial class App : Application
     protected override void OnLaunched(LaunchActivatedEventArgs args)
     {
         DiagnosticsLog.Info("App", $"Launched ProPlayer {UpdateService.CurrentVersion} (OS {Environment.OSVersion.Version})");
-        var file = Environment.GetCommandLineArgs()
-            .Skip(1)
-            .FirstOrDefault(a => !a.StartsWith("-", StringComparison.Ordinal));
+        var argsList = Environment.GetCommandLineArgs().Skip(1).ToArray();
+        bool noWarm = argsList.Any(a =>
+            string.Equals(a, "--no-warm", StringComparison.OrdinalIgnoreCase) ||
+            string.Equals(a, "--new-instance", StringComparison.OrdinalIgnoreCase));
+        var file = argsList.FirstOrDefault(a => !a.StartsWith("-", StringComparison.Ordinal));
         bool hasInitialFile = file is not null && System.IO.File.Exists(file);
 
-        var window = new MainWindow(hasInitialFile ? file : null);
+        var window = new MainWindow(hasInitialFile ? file : null, enableWarmStart: !noWarm);
         _window = window;
         window.Activate();
         if (hasInitialFile)
             window.OpenFile(file!);
+
+        if (!noWarm)
+        {
+            WarmStartHost.StartServer(path =>
+                window.DispatcherQueue.TryEnqueue(() => window.WakeFromWarmStart(path)));
+        }
     }
 }

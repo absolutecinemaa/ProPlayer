@@ -94,6 +94,26 @@ public sealed partial class MainWindow : Window
     private readonly DispatcherQueueTimer _bufferingDelayTimer;
     private readonly DispatcherQueueTimer _thumbDebounceTimer;
     private readonly DispatcherQueueTimer _initialActivateTimer;
+    private readonly DispatcherQueueTimer _shuttleTimer;
+
+    private readonly bool _warmStartEnabled;
+    private bool _forceExit;
+    private bool _inWarmStandby;
+    private Point _lastMouseMovePt = new(-9999, -9999);
+    private double _lastPausedScrubSeekSec;
+
+    // Button-hold & keyboard-hold shuttle state
+    private int _holdDir;          // -1 or +1, 0 when idle
+    private bool _holdFromKeyboard;
+    private bool _holdKeyShift;
+    private double _holdStartSec;
+    private bool _holdShuttleActive;
+    private float _holdCurrentSpeed;
+    private float _savedShuttleRate = 1f;
+    private bool _savedShuttleWasPlaying;
+    private double _lastShuttleTickSec;
+    private double _shuttleVirtualPosUs;
+    private bool _shuttleUsingRate;
 
     private readonly Stopwatch _animClock = Stopwatch.StartNew();
 
@@ -259,9 +279,10 @@ public sealed partial class MainWindow : Window
     private int _drawerGen;
     private int _thumbGen;
 
-    public MainWindow(string? initialFile = null)
+    public MainWindow(string? initialFile = null, bool enableWarmStart = false)
     {
         InitializeComponent();
+        _warmStartEnabled = enableWarmStart;
 
         _settings = SettingsStore.Load();
         Loc.Load(_settings.Language);
@@ -384,6 +405,7 @@ public sealed partial class MainWindow : Window
         _bufferingDelayTimer = CreateTimer(TimeSpan.FromMilliseconds(180), OnBufferingDelayTick);
         _thumbDebounceTimer = CreateTimer(TimeSpan.FromMilliseconds(220), OnThumbDebounceTick);
         _initialActivateTimer = CreateTimer(TimeSpan.FromMilliseconds(280), CompleteInitialActivate);
+        _shuttleTimer = CreateTimer(TimeSpan.FromMilliseconds(60), OnShuttleTick);
 
         Root.Loaded += OnRootLoaded;
         Root.SizeChanged += (_, _) =>
@@ -392,12 +414,28 @@ public sealed partial class MainWindow : Window
             UpdateTitleMarquee();
             UpdateResponsiveBarControls();
         };
-        Root.PointerMoved += (_, _) => ShowChrome();
+        Root.PointerMoved += (_, e) =>
+        {
+            var pt = e.GetCurrentPoint(Root).Position;
+            if (Math.Abs(pt.X - _lastMouseMovePt.X) >= 2.0 || Math.Abs(pt.Y - _lastMouseMovePt.Y) >= 2.0)
+            {
+                _lastMouseMovePt = pt;
+                ShowChrome();
+            }
+        };
         Root.PointerWheelChanged += OnRootPointerWheelChanged;
         Root.DragOver += OnDragOver;
         Root.DragLeave += OnDragLeave;
         Root.Drop += OnDrop;
         Root.AddHandler(UIElement.KeyDownEvent, new KeyEventHandler(OnRootKeyDown), true);
+        Root.AddHandler(UIElement.KeyUpEvent, new KeyEventHandler(OnRootKeyUp), true);
+
+        StepBackButton.AddHandler(UIElement.PointerPressedEvent, new PointerEventHandler((_, e) => OnTransportHoldPressed(-1, e)), true);
+        StepBackButton.AddHandler(UIElement.PointerReleasedEvent, new PointerEventHandler((_, e) => OnTransportHoldReleased(-1, e)), true);
+        StepBackButton.AddHandler(UIElement.PointerCaptureLostEvent, new PointerEventHandler((_, _) => CancelActiveHold()), true);
+        StepForwardButton.AddHandler(UIElement.PointerPressedEvent, new PointerEventHandler((_, e) => OnTransportHoldPressed(1, e)), true);
+        StepForwardButton.AddHandler(UIElement.PointerReleasedEvent, new PointerEventHandler((_, e) => OnTransportHoldReleased(1, e)), true);
+        StepForwardButton.AddHandler(UIElement.PointerCaptureLostEvent, new PointerEventHandler((_, _) => CancelActiveHold()), true);
 
         VideoPanel.DragOver += OnDragOver;
         VideoPanel.Drop += OnDrop;
@@ -466,6 +504,7 @@ public sealed partial class MainWindow : Window
         ApplyLocalization();
 
         Closed += OnClosed;
+        AppWindow.Closing += OnAppWindowClosing;
         Activated += (_, e) =>
         {
             if (e.WindowActivationState != WindowActivationState.Deactivated)
@@ -2129,10 +2168,10 @@ public sealed partial class MainWindow : Window
                 "Photo",
                 $"Opened {System.IO.Path.GetFileName(path)} | {img.Width}x{img.Height} raw={ImageLoader.IsRawImage(path)} slow={profile.IsSlow}");
 
-            ControlsLeftCol.Width = new GridLength(0);
+            ControlsLeftCol.Width = new GridLength(1, GridUnitType.Star);
             ControlsCenterCol.Width = GridLength.Auto;
             ControlsRightCol.Width = new GridLength(1, GridUnitType.Star);
-            ControlsCenterGrid.HorizontalAlignment = HorizontalAlignment.Left;
+            ControlsCenterGrid.HorizontalAlignment = HorizontalAlignment.Center;
             if (_barStyle == PlayerBarStyle.Floating)
                 PlayerBar.MaxWidth = 560;
 
@@ -2159,8 +2198,14 @@ public sealed partial class MainWindow : Window
             UpdateResponsiveBarControls();
             CompleteInitialActivate();
 
-            _hideTimer.Stop();
-            ShowChrome(keepOpen: true);
+            if (resizeWindow)
+            {
+                ShowChrome();
+            }
+            else if (_chromeVisible)
+            {
+                ScheduleHide();
+            }
 
             if (profile.IsSlow)
             {
@@ -2593,13 +2638,199 @@ public sealed partial class MainWindow : Window
     private void OnStepBackClick(object sender, RoutedEventArgs e)
     {
         Root.Focus(FocusState.Programmatic);
-        Step(-1, withHud: false);
+        StepFolderMedia(-1);
     }
 
     private void OnStepForwardClick(object sender, RoutedEventArgs e)
     {
         Root.Focus(FocusState.Programmatic);
-        Step(1, withHud: false);
+        StepFolderMedia(1);
+    }
+
+    private static readonly HashSet<string> SiblingMediaExtensions = new(StringComparer.OrdinalIgnoreCase)
+    {
+        ".mp4", ".m4v", ".mov", ".mkv", ".webm", ".avi", ".wmv", ".ts", ".m2ts", ".mts", ".mxf",
+        ".mpg", ".mpeg", ".flv", ".3gp", ".ogv", ".vob", ".braw", ".r3d", ".dng", ".exr", ".dpx",
+        ".mp3", ".flac", ".wav", ".m4a", ".aac", ".ogg", ".opus", ".wma", ".alac", ".aiff", ".aif",
+    };
+
+    [DllImport("shlwapi.dll", CharSet = CharSet.Unicode)]
+    private static extern int StrCmpLogicalW(string psz1, string psz2);
+
+    private static List<string> ListSiblingMedia(string currentPath)
+    {
+        var list = new List<string>();
+        try
+        {
+            string? dir = System.IO.Path.GetDirectoryName(currentPath);
+            if (string.IsNullOrEmpty(dir) || !Directory.Exists(dir)) return list;
+            foreach (string f in Directory.EnumerateFiles(dir))
+            {
+                if (SiblingMediaExtensions.Contains(System.IO.Path.GetExtension(f)))
+                    list.Add(f);
+            }
+            list.Sort((a, b) => StrCmpLogicalW(System.IO.Path.GetFileName(a), System.IO.Path.GetFileName(b)));
+        }
+        catch { }
+        return list;
+    }
+
+    private void StepFolderMedia(int delta)
+    {
+        if (string.IsNullOrEmpty(_currentPath) || _isPhoto) return;
+        var siblings = ListSiblingMedia(_currentPath);
+        if (siblings.Count < 2)
+        {
+            ShowToast(delta > 0 ? "Это последний файл в папке" : "Это первый файл в папке");
+            return;
+        }
+        int idx = siblings.FindIndex(p => string.Equals(p, _currentPath, StringComparison.OrdinalIgnoreCase));
+        if (idx < 0) idx = 0;
+        int nextIdx = (idx + delta + siblings.Count) % siblings.Count;
+        OpenPath(siblings[nextIdx]);
+    }
+
+    private void OnTransportHoldPressed(int dir, PointerRoutedEventArgs e)
+    {
+        if (!e.GetCurrentPoint(Root).Properties.IsLeftButtonPressed) return;
+        if (!HasActiveMedia || _isPhoto) return;
+
+        CancelActiveHold();
+        _holdDir = dir;
+        _holdFromKeyboard = false;
+        _holdKeyShift = false;
+        _holdStartSec = _animClock.Elapsed.TotalSeconds;
+        _holdShuttleActive = false;
+        _holdCurrentSpeed = 0f;
+        _shuttleTimer.Start();
+    }
+
+    private void OnTransportHoldReleased(int dir, PointerRoutedEventArgs e)
+    {
+        if (_holdDir != dir || _holdFromKeyboard) return;
+
+        bool wasShuttle = _holdShuttleActive;
+        EndShuttleIfActive();
+        _holdDir = 0;
+        _shuttleTimer.Stop();
+        Root.Focus(FocusState.Programmatic);
+
+        if (!wasShuttle)
+            StepFolderMedia(dir);
+    }
+
+    private void CancelActiveHold()
+    {
+        if (_holdDir == 0) return;
+        EndShuttleIfActive();
+        _holdDir = 0;
+        _shuttleTimer.Stop();
+    }
+
+    private void OnShuttleTick()
+    {
+        if (_holdDir == 0 || !HasActiveMedia || _isPhoto)
+        {
+            CancelActiveHold();
+            return;
+        }
+
+        double now = _animClock.Elapsed.TotalSeconds;
+        double elapsed = now - _holdStartSec;
+        double threshold = _holdFromKeyboard ? 0.30 : 0.32;
+        if (elapsed < threshold) return;
+
+        float targetSpeed;
+        if (_holdFromKeyboard)
+            targetSpeed = elapsed >= 2.5 ? 8f : (elapsed >= 1.3 ? 4f : 2f);
+        else
+            targetSpeed = elapsed >= 1.4 ? 4f : 2f;
+
+        if (!_holdShuttleActive)
+        {
+            _holdShuttleActive = true;
+            _savedShuttleRate = _playbackRate;
+            _savedShuttleWasPlaying = IsAnyPlaying;
+            _lastShuttleTickSec = now;
+            _shuttleVirtualPosUs = ActivePositionUs;
+            _shuttleUsingRate = false;
+        }
+
+        double dt = Math.Clamp(now - _lastShuttleTickSec, 0.01, 0.25);
+        _lastShuttleTickSec = now;
+
+        bool useRate = _holdDir > 0 && targetSpeed <= 2.01f && _player is not null;
+        if (useRate)
+        {
+            if (!_shuttleUsingRate || MathF.Abs(_holdCurrentSpeed - targetSpeed) > 0.01f)
+            {
+                _shuttleUsingRate = true;
+                _player!.SetPlaybackRate(targetSpeed);
+                if (!_player.IsPlaying)
+                {
+                    _player.Play();
+                    SetPlayButtonState(true);
+                }
+            }
+            _shuttleVirtualPosUs = ActivePositionUs;
+        }
+        else
+        {
+            if (_shuttleUsingRate)
+            {
+                _shuttleUsingRate = false;
+                _player?.SetPlaybackRate(_savedShuttleRate);
+            }
+            if (IsAnyPlaying)
+            {
+                _player?.Pause();
+                _brawPlayer?.Pause();
+            }
+
+            double dur = ActiveDurationUs;
+            double nextUs = _shuttleVirtualPosUs + _holdDir * targetSpeed * dt * 1_000_000.0;
+            if (dur > 0) nextUs = Math.Clamp(nextUs, 0, dur);
+            else nextUs = Math.Max(0, nextUs);
+            _shuttleVirtualPosUs = nextUs;
+
+            _next = null;
+            _brawPlayer?.Seek(nextUs);
+            _player?.Seek(nextUs);
+            UpdateTimeUi(nextUs);
+        }
+
+        if (MathF.Abs(_holdCurrentSpeed - targetSpeed) > 0.01f)
+        {
+            _holdCurrentSpeed = targetSpeed;
+            string sign = _holdDir < 0 ? "−" : "";
+            ShowHud(_holdDir > 0 ? StepForwardGlyph : StepBackGlyph, $"{sign}{targetSpeed:0}×");
+        }
+    }
+
+    private void EndShuttleIfActive()
+    {
+        if (!_holdShuttleActive) return;
+        _holdShuttleActive = false;
+        _holdCurrentSpeed = 0f;
+
+        if (_shuttleUsingRate)
+        {
+            _shuttleUsingRate = false;
+            _player?.SetPlaybackRate(_savedShuttleRate);
+        }
+
+        if (_savedShuttleWasPlaying)
+        {
+            if (_brawPlayer is not null && !_brawPlayer.IsPlaying) _brawPlayer.Play();
+            if (_player is not null && !_player.IsPlaying) _player.Play();
+            SetPlayButtonState(true);
+        }
+        else
+        {
+            if (_brawPlayer is not null && _brawPlayer.IsPlaying) _brawPlayer.Pause();
+            if (_player is not null && _player.IsPlaying) _player.Pause();
+            SetPlayButtonState(false);
+        }
     }
 
     private void SeekBy(double deltaUs, bool withHud = false)
@@ -2632,6 +2863,15 @@ public sealed partial class MainWindow : Window
 
     private void Step(int direction, bool withHud = false)
     {
+        if (!HasActiveMedia) return;
+
+        // Audio-only files have no video frames: step ±1 second.
+        if (!ActiveHasVideo)
+        {
+            SeekBy(direction * 1_000_000.0, withHud: withHud);
+            return;
+        }
+
         if (_renderer is null) return;
 
         if (_brawPlayer is not null)
@@ -2695,6 +2935,19 @@ public sealed partial class MainWindow : Window
         CurrentTime.Text = FormatClock(us);
         TotalTime.Text = FormatRightTime(us, ActiveDurationUs);
         UpdateThumbPreviewAt(us, localX);
+
+        // Live frame preview on main canvas while paused (stay paused).
+        if (!IsAnyPlaying)
+        {
+            double now = _animClock.Elapsed.TotalSeconds;
+            if (now - _lastPausedScrubSeekSec >= 0.055)
+            {
+                _lastPausedScrubSeekSec = now;
+                _next = null;
+                _brawPlayer?.Seek(us);
+                _player?.Seek(us);
+            }
+        }
     }
 
     private void OnTimelineHoverMoved(double seconds, double frac, double localX)
@@ -5024,14 +5277,14 @@ public sealed partial class MainWindow : Window
 
     private void ScheduleHide()
     {
-        if (!_mediaOpen || _isPhoto) return;
+        if (!_mediaOpen) return;
         _hideTimer.Stop();
-        if (IsAnyPlaying) _hideTimer.Start();
+        if (_isPhoto || IsAnyPlaying) _hideTimer.Start();
     }
 
     private void TryHideChrome()
     {
-        if (!_mediaOpen || _isPhoto || _pointerOverChrome || _pointerOverDrawer || _drawerOpen || Timeline.IsScrubbing || !IsAnyPlaying)
+        if (!_mediaOpen || _pointerOverChrome || _pointerOverDrawer || _drawerOpen || Timeline.IsScrubbing || (!_isPhoto && !IsAnyPlaying))
             return;
         HideChrome();
     }
@@ -5292,14 +5545,44 @@ public sealed partial class MainWindow : Window
                 if (!_isPhoto && HasActiveMedia) TogglePlay(withHud: true);
                 break;
             case VirtualKey.Right:
-                if (_isPhoto) StepPhoto(1);
-                else if (shift) SeekBy(1_000_000, withHud: true);
-                else Step(1, withHud: true);
+                if (_isPhoto)
+                {
+                    StepPhoto(1);
+                }
+                else if (HasActiveMedia)
+                {
+                    if (!e.KeyStatus.WasKeyDown)
+                    {
+                        CancelActiveHold();
+                        _holdDir = 1;
+                        _holdFromKeyboard = true;
+                        _holdKeyShift = shift;
+                        _holdStartSec = _animClock.Elapsed.TotalSeconds;
+                        _holdShuttleActive = false;
+                        _holdCurrentSpeed = 0f;
+                        _shuttleTimer.Start();
+                    }
+                }
                 break;
             case VirtualKey.Left:
-                if (_isPhoto) StepPhoto(-1);
-                else if (shift) SeekBy(-1_000_000, withHud: true);
-                else Step(-1, withHud: true);
+                if (_isPhoto)
+                {
+                    StepPhoto(-1);
+                }
+                else if (HasActiveMedia)
+                {
+                    if (!e.KeyStatus.WasKeyDown)
+                    {
+                        CancelActiveHold();
+                        _holdDir = -1;
+                        _holdFromKeyboard = true;
+                        _holdKeyShift = shift;
+                        _holdStartSec = _animClock.Elapsed.TotalSeconds;
+                        _holdShuttleActive = false;
+                        _holdCurrentSpeed = 0f;
+                        _shuttleTimer.Start();
+                    }
+                }
                 break;
             case VirtualKey.Up:
                 AdjustVolume(0.05f, withHud: true);
@@ -5403,6 +5686,13 @@ public sealed partial class MainWindow : Window
                 DoSeek(ActiveDurationUs * (digit * 0.1));
                 ShowHud(PlayGlyph, $"{digit * 10}%");
                 break;
+            case VirtualKey.Q:
+                if (ctrl)
+                {
+                    ForceExitApplication();
+                    break;
+                }
+                return;
             case VirtualKey.Escape:
                 if (_drawerOpen) CloseDrawer();
                 else if (_fullscreen) ToggleFullscreen();
@@ -5422,6 +5712,28 @@ public sealed partial class MainWindow : Window
                 return;
         }
         e.Handled = true;
+    }
+
+    private void OnRootKeyUp(object sender, KeyRoutedEventArgs e)
+    {
+        if (!_holdFromKeyboard || _holdDir == 0) return;
+        if ((e.Key == VirtualKey.Right && _holdDir == 1) || (e.Key == VirtualKey.Left && _holdDir == -1))
+        {
+            int dir = _holdDir;
+            bool shift = _holdKeyShift;
+            bool wasShuttle = _holdShuttleActive;
+            EndShuttleIfActive();
+            _holdDir = 0;
+            _holdFromKeyboard = false;
+            _shuttleTimer.Stop();
+
+            if (!wasShuttle && HasActiveMedia && !_isPhoto)
+            {
+                if (shift) SeekBy(dir * 1_000_000.0, withHud: true);
+                else Step(dir, withHud: true);
+            }
+            e.Handled = true;
+        }
     }
 
     // ====================== menus & dialogs ======================
@@ -6090,7 +6402,101 @@ public sealed partial class MainWindow : Window
         res["ContentDialogSeparatorBorderBrush"] = new SolidColorBrush(Color.FromArgb(0x1F, 0xFF, 0xFF, 0xFF));
     }
 
-    private void OnMenuExit(object sender, RoutedEventArgs e) => Close();
+    private void OnMenuExit(object sender, RoutedEventArgs e) => ForceExitApplication();
+
+    private void ForceExitApplication()
+    {
+        _forceExit = true;
+        WarmStartHost.StopServer();
+        Close();
+    }
+
+    private void OnAppWindowClosing(AppWindow sender, AppWindowClosingEventArgs args)
+    {
+        if (_forceExit || !_warmStartEnabled || !AppWindow.IsVisible)
+            return;
+
+        args.Cancel = true;
+        EnterWarmStandby();
+    }
+
+    private void EnterWarmStandby()
+    {
+        CancelActiveHold();
+        if (_settings.SaveProjectorsOnExit)
+        {
+            _settings.SavedProjectorDisplays = _projectors.Select(p => p.DisplayKey).Distinct().ToList();
+            SettingsStore.Save(_settings);
+        }
+        CloseAllProjectors();
+        CancelMediaOpen();
+        CancelPhotoLoad();
+        CancelFilmstripLoad();
+        CancelWhisperTranscription();
+        DisposeWaveformBuilder();
+        DisposeThumbnailer();
+
+        _brawPlayer?.Dispose();
+        _brawPlayer = null;
+        _player?.Dispose();
+        _player = null;
+        _next = _shown = _uploaded = null;
+        _photoBgra = null;
+        _mediaOpen = false;
+        _isPhoto = false;
+        _currentPath = null;
+        _projectorsRestored = false;
+        _taskbar?.SetPlaybackState(hasMedia: false, isPlaying: false);
+        _smtc.SetPlaybackState(false, hasMedia: false);
+
+        if (_fullscreen)
+            ToggleFullscreen();
+        CloseDrawer();
+        HideThumbPreview();
+        HideBufferingOverlay();
+        _hideTimer.Stop();
+        _inWarmStandby = true;
+        AppWindow.Hide();
+    }
+
+    public void WakeFromWarmStart(string? path)
+    {
+        if (_closing) return;
+        bool hasFile = !string.IsNullOrWhiteSpace(path) && File.Exists(path);
+
+        if (_inWarmStandby)
+        {
+            _inWarmStandby = false;
+            if (hasFile)
+            {
+                EmptyState.Visibility = Visibility.Collapsed;
+                string ext = System.IO.Path.GetExtension(path!).ToLowerInvariant();
+                if (ext is ".mp3" or ".flac" or ".wav" or ".m4a" or ".ogg" or ".opus" or ".aac" or ".wma" or ".alac" or ".aiff" or ".aif")
+                    ApplyFixedWindowSize(780, 390);
+            }
+            else
+            {
+                VideoPanel.Visibility = Visibility.Collapsed;
+                AudioPlaceholder.Visibility = Visibility.Collapsed;
+                EmptyState.Visibility = Visibility.Visible;
+                PopulateEmptyRecentList();
+                ApplyWindowSize(16.0 / 9.0);
+            }
+            AppWindow.Show();
+        }
+
+        if (AppWindow.Presenter is OverlappedPresenter op && op.State == OverlappedPresenterState.Minimized)
+            op.Restore();
+
+        Activate();
+        SetForegroundWindow(WinRT.Interop.WindowNative.GetWindowHandle(this));
+
+        if (hasFile)
+            OpenFile(path!);
+    }
+
+    [DllImport("user32.dll")]
+    private static extern bool SetForegroundWindow(IntPtr hWnd);
 
     // ====================== window ======================
 
@@ -6172,6 +6578,8 @@ public sealed partial class MainWindow : Window
     private void OnClosed(object sender, WindowEventArgs args)
     {
         _closing = true;
+        WarmStartHost.StopServer();
+        _shuttleTimer.Stop();
         if (_settings.SaveProjectorsOnExit)
         {
             _settings.SavedProjectorDisplays = _projectors.Select(p => p.DisplayKey).Distinct().ToList();

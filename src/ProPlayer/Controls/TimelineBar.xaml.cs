@@ -6,7 +6,9 @@ using Microsoft.UI.Xaml.Media;
 using Microsoft.UI.Xaml.Media.Animation;
 using ProPlayer.Media;
 using Windows.Foundation;
+using Windows.System;
 using Windows.UI;
+using Windows.UI.Core;
 
 namespace ProPlayer.Controls;
 
@@ -73,6 +75,11 @@ public sealed partial class TimelineBar : UserControl
     private double _hoverFrac;
     private double _thumbCenterX;
     private double _lastPointerX;
+    private double _lastRawPointerX;
+    private const double FineDragScale = 0.125;
+
+    private static bool IsCtrlDown() =>
+        (InputKeyboardSource.GetKeyStateForCurrentThread(VirtualKey.Control) & CoreVirtualKeyStates.Down) != 0;
     private ThumbVisualState _thumbVisualState = ThumbVisualState.Normal;
     private bool _isInteractive = true;
     private bool _isScrubbing;
@@ -255,6 +262,7 @@ public sealed partial class TimelineBar : UserControl
         _isScrubbing = true;
         _activePointerId = e.Pointer.PointerId;
         _lastPointerX = rawLocalX;
+        _lastRawPointerX = point.Position.X;
         _scrubSeconds = seconds;
         _scrubFrac = frac;
         _hoverFrac = frac;
@@ -285,9 +293,28 @@ public sealed partial class TimelineBar : UserControl
             return;
 
         double width = RootGrid.ActualWidth;
-        ComputePointerPosition(e, out double rawSeconds, out double rawFrac, out double rawLocalX);
-        var snapped = ResolvePosition(rawSeconds, rawFrac, rawLocalX, width, out double seconds, out double frac, out double localX);
-        _lastPointerX = rawLocalX;
+        double pointerX = e.GetCurrentPoint(RootGrid).Position.X;
+        bool fine = _isScrubbing && IsCtrlDown() && width > 0.0;
+        double rawSeconds, rawFrac, rawLocalX;
+        if (fine)
+        {
+            double deltaX = pointerX - _lastRawPointerX;
+            double nextFrac = Math.Clamp(_scrubFrac + (deltaX * FineDragScale) / width, 0.0, 1.0);
+            rawFrac = nextFrac;
+            rawLocalX = nextFrac * width;
+            rawSeconds = _durationSeconds > 0.0 ? nextFrac * _durationSeconds : 0.0;
+        }
+        else
+        {
+            ComputePointerPosition(pointerX, out rawSeconds, out rawFrac, out rawLocalX);
+        }
+        _lastRawPointerX = pointerX;
+
+        MarkerItem? snapped = fine
+            ? null
+            : ResolvePosition(rawSeconds, rawFrac, rawLocalX, width, out rawSeconds, out rawFrac, out rawLocalX);
+        double seconds = rawSeconds, frac = rawFrac, localX = rawLocalX;
+        _lastPointerX = localX;
         _hoverFrac = frac;
 
         if (_isScrubbing)
@@ -317,9 +344,28 @@ public sealed partial class TimelineBar : UserControl
         if (_activePointerId is uint id && e.Pointer.PointerId != id) return;
 
         double width = RootGrid.ActualWidth;
-        ComputePointerPosition(e, out double rawSeconds, out double rawFrac, out double rawLocalX);
-        var snapped = ResolvePosition(rawSeconds, rawFrac, rawLocalX, width, out double seconds, out double frac, out double localX);
-        _lastPointerX = rawLocalX;
+        double pointerX = e.GetCurrentPoint(RootGrid).Position.X;
+        bool fine = IsCtrlDown() && width > 0.0;
+        double rawSeconds, rawFrac, rawLocalX;
+        if (fine)
+        {
+            double deltaX = pointerX - _lastRawPointerX;
+            double nextFrac = Math.Clamp(_scrubFrac + (deltaX * FineDragScale) / width, 0.0, 1.0);
+            rawFrac = nextFrac;
+            rawLocalX = nextFrac * width;
+            rawSeconds = _durationSeconds > 0.0 ? nextFrac * _durationSeconds : 0.0;
+        }
+        else
+        {
+            ComputePointerPosition(pointerX, out rawSeconds, out rawFrac, out rawLocalX);
+        }
+        _lastRawPointerX = pointerX;
+
+        MarkerItem? snapped = fine
+            ? null
+            : ResolvePosition(rawSeconds, rawFrac, rawLocalX, width, out rawSeconds, out rawFrac, out rawLocalX);
+        double seconds = rawSeconds, frac = rawFrac, localX = rawLocalX;
+        _lastPointerX = localX;
         _scrubSeconds = seconds;
         _scrubFrac = frac;
         _hoverFrac = frac;

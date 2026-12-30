@@ -4,7 +4,9 @@ using Microsoft.UI.Xaml.Controls;
 using Microsoft.UI.Xaml.Input;
 using Microsoft.UI.Xaml.Media;
 using Microsoft.UI.Xaml.Media.Animation;
+using Windows.System;
 using Windows.UI;
+using Windows.UI.Core;
 
 namespace ProPlayer.Controls;
 
@@ -25,6 +27,11 @@ public sealed partial class VolumeBar : UserControl
     private float _volume = 1f;
     private double _thumbCenterX;
     private double _lastPointerX;
+    private double _lastRawPointerX;
+    private const double FineDragScale = 0.125;
+
+    private static bool IsCtrlDown() =>
+        (InputKeyboardSource.GetKeyStateForCurrentThread(VirtualKey.Control) & CoreVirtualKeyStates.Down) != 0;
     private ThumbVisualState _thumbVisualState = ThumbVisualState.Normal;
     private bool _isMuted;
     private bool _isDragging;
@@ -95,6 +102,7 @@ public sealed partial class VolumeBar : UserControl
         _isDragging = true;
         _activePointerId = e.Pointer.PointerId;
         _lastPointerX = point.Position.X;
+        _lastRawPointerX = point.Position.X;
         RootGrid.CapturePointer(e.Pointer);
         SetExpanded(true);
         SetThumbState(ThumbVisualState.Dragging);
@@ -119,7 +127,18 @@ public sealed partial class VolumeBar : UserControl
         }
         if (_activePointerId is uint id && e.Pointer.PointerId != id) return;
 
-        float next = ComputeVolume(rawX);
+        float next;
+        double width = TrackHost.ActualWidth;
+        if (IsCtrlDown() && width > 0.0)
+        {
+            double deltaX = rawX - _lastRawPointerX;
+            next = (float)Math.Clamp(_volume + (deltaX * FineDragScale) / width, 0.0, 1.0);
+        }
+        else
+        {
+            next = ComputeVolume(rawX);
+        }
+        _lastRawPointerX = rawX;
         if (MathF.Abs(next - _volume) > 0.0001f)
         {
             _volume = next;
@@ -137,7 +156,18 @@ public sealed partial class VolumeBar : UserControl
 
         double rawX = e.GetCurrentPoint(TrackHost).Position.X;
         _lastPointerX = rawX;
-        float next = ComputeVolume(rawX);
+        float next;
+        double width = TrackHost.ActualWidth;
+        if (IsCtrlDown() && width > 0.0)
+        {
+            double deltaX = rawX - _lastRawPointerX;
+            next = (float)Math.Clamp(_volume + (deltaX * FineDragScale) / width, 0.0, 1.0);
+        }
+        else
+        {
+            next = ComputeVolume(rawX);
+        }
+        _lastRawPointerX = rawX;
         bool changed = MathF.Abs(next - _volume) > 0.0001f;
         _volume = next;
         _isDragging = false;
