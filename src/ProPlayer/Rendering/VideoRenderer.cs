@@ -101,17 +101,12 @@ public sealed class VideoRenderer : IDisposable
     public float PanX => _panX;
     public float PanY => _panY;
 
+    public const float MinZoom = 0.05f;
+    public const float MaxZoom = 12f;
+
     public void SetViewTransform(float zoom, float panX, float panY)
     {
-        float clampedZoom = float.IsFinite(zoom) ? Math.Clamp(zoom, 1f, 12f) : 1f;
-        if (clampedZoom <= 1.001f)
-        {
-            _zoom = 1f;
-            _panX = 0f;
-            _panY = 0f;
-            return;
-        }
-
+        float clampedZoom = float.IsFinite(zoom) ? Math.Clamp(zoom, MinZoom, MaxZoom) : 1f;
         _zoom = clampedZoom;
         _panX = float.IsFinite(panX) ? panX : 0f;
         _panY = float.IsFinite(panY) ? panY : 0f;
@@ -122,13 +117,8 @@ public sealed class VideoRenderer : IDisposable
 
     public void ZoomAt(float newZoom, float focusPixelX, float focusPixelY)
     {
-        float oldZoom = _zoom;
-        float clampedNewZoom = float.IsFinite(newZoom) ? Math.Clamp(newZoom, 1f, 12f) : 1f;
-        if (clampedNewZoom <= 1.001f)
-        {
-            SetViewTransform(1f, 0f, 0f);
-            return;
-        }
+        float oldZoom = Math.Max(MinZoom, _zoom);
+        float clampedNewZoom = float.IsFinite(newZoom) ? Math.Clamp(newZoom, MinZoom, MaxZoom) : 1f;
 
         if (!float.IsFinite(focusPixelX)) focusPixelX = _width * 0.5f;
         if (!float.IsFinite(focusPixelY)) focusPixelY = _height * 0.5f;
@@ -143,14 +133,6 @@ public sealed class VideoRenderer : IDisposable
 
     private void ClampPan()
     {
-        if (_zoom <= 1.001f)
-        {
-            _zoom = 1f;
-            _panX = 0f;
-            _panY = 0f;
-            return;
-        }
-
         if (_videoW <= 0 || _videoH <= 0 || _width <= 0 || _height <= 0)
             return;
 
@@ -159,8 +141,11 @@ public sealed class VideoRenderer : IDisposable
         double scale = Math.Min(_width / videoW, _height / videoH);
         double scaledW = videoW * scale * _zoom;
         double scaledH = videoH * scale * _zoom;
-        float maxPanX = (float)Math.Max(0.0, (scaledW - _width) * 0.5);
-        float maxPanY = (float)Math.Max(0.0, (scaledH - _height) * 0.5);
+        // Allow free canvas panning (including zoomed-out 5%-100% via MMB) while keeping a visible edge on-screen.
+        double marginX = Math.Min(scaledW * 0.5, 24.0);
+        double marginY = Math.Min(scaledH * 0.5, 24.0);
+        float maxPanX = (float)Math.Max(0.0, (scaledW + _width) * 0.5 - marginX);
+        float maxPanY = (float)Math.Max(0.0, (scaledH + _height) * 0.5 - marginY);
         _panX = Math.Clamp(_panX, -maxPanX, maxPanX);
         _panY = Math.Clamp(_panY, -maxPanY, maxPanY);
     }

@@ -168,6 +168,7 @@ public sealed partial class MainWindow : Window
 
     // Photo mode
     private bool _isPhoto;
+    private int _photoFilmstripSlideDir;
     private List<string> _photoList = new();
     private int _photoIndex = -1;
     private byte[]? _photoBgra;
@@ -1934,11 +1935,47 @@ public sealed partial class MainWindow : Window
             btn.Click += (_, _) =>
             {
                 if (capturedIdx == _photoIndex || capturedIdx < 0 || capturedIdx >= _photoList.Count) return;
+                _photoFilmstripSlideDir = capturedIdx > _photoIndex ? 1 : -1;
                 _photoIndex = capturedIdx;
                 _ = OpenPhotoAsync(_photoList[capturedIdx], addToRecent: false, resizeWindow: false);
             };
 
             PhotoFilmstrip.Children.Add(btn);
+
+            if (isCurrent && _photoFilmstripSlideDir != 0)
+            {
+                var cardVis = ElementCompositionPreview.GetElementVisual(border);
+                var comp = cardVis.Compositor;
+                cardVis.CenterPoint = new Vector3(32f, 22f, 0f);
+                var ease = comp.CreateCubicBezierEasingFunction(new Vector2(0.16f, 1f), new Vector2(0.3f, 1f));
+
+                var scaleAnim = comp.CreateVector3KeyFrameAnimation();
+                scaleAnim.InsertKeyFrame(0f, new Vector3(0.86f, 0.86f, 1f));
+                scaleAnim.InsertKeyFrame(1f, new Vector3(1f, 1f, 1f), ease);
+                scaleAnim.Duration = TimeSpan.FromMilliseconds(210);
+                cardVis.StartAnimation("Scale", scaleAnim);
+
+                var opAnim = comp.CreateScalarKeyFrameAnimation();
+                opAnim.InsertKeyFrame(0f, 0.62f);
+                opAnim.InsertKeyFrame(1f, 1f, ease);
+                opAnim.Duration = TimeSpan.FromMilliseconds(210);
+                cardVis.StartAnimation("Opacity", opAnim);
+            }
+        }
+
+        if (_photoFilmstripSlideDir != 0)
+        {
+            int dir = _photoFilmstripSlideDir;
+            _photoFilmstripSlideDir = 0;
+            ElementCompositionPreview.SetIsTranslationEnabled(PhotoFilmstrip, true);
+            var stripVis = ElementCompositionPreview.GetElementVisual(PhotoFilmstrip);
+            var comp = stripVis.Compositor;
+            var ease = comp.CreateCubicBezierEasingFunction(new Vector2(0.16f, 1f), new Vector2(0.3f, 1f));
+            var slideAnim = comp.CreateScalarKeyFrameAnimation();
+            slideAnim.InsertKeyFrame(0f, dir * 36f);
+            slideAnim.InsertKeyFrame(1f, 0f, ease);
+            slideAnim.Duration = TimeSpan.FromMilliseconds(210);
+            stripVis.StartAnimation("Translation.X", slideAnim);
         }
 
         if (pending.Count > 0)
@@ -2309,6 +2346,7 @@ public sealed partial class MainWindow : Window
     private void StepPhoto(int delta)
     {
         if (!_isPhoto || _photoList.Count < 2) return;
+        _photoFilmstripSlideDir = delta >= 0 ? 1 : -1;
         _photoIndex = (_photoIndex + delta + _photoList.Count) % _photoList.Count;
         _ = OpenPhotoAsync(_photoList[_photoIndex], addToRecent: false, resizeWindow: false);
     }
@@ -2334,7 +2372,8 @@ public sealed partial class MainWindow : Window
     private void UpdateZoomBadge(float? zoomOverride = null)
     {
         float z = zoomOverride ?? _renderer?.Zoom ?? 1f;
-        if (z > 1.01f && _mediaOpen && VideoPanel.Visibility == Visibility.Visible)
+        bool panned = _renderer is not null && (MathF.Abs(_renderer.PanX) > 2f || MathF.Abs(_renderer.PanY) > 2f);
+        if ((MathF.Abs(z - 1f) > 0.01f || panned) && _mediaOpen && VideoPanel.Visibility == Visibility.Visible)
         {
             ZoomBadgeText.Text = $"{Math.Round(z * 100f)}%";
             ZoomBadgeButton.Visibility = Visibility.Visible;
@@ -2354,21 +2393,37 @@ public sealed partial class MainWindow : Window
     private void ResetZoom(bool withHud = true)
     {
         if (_renderer is null) return;
-        bool wasZoomed = _renderer.Zoom > 1.01f || _targetZoom > 1.01f;
-        float cx = (float)(VideoPanel.ActualWidth * 0.5 * VideoPanel.CompositionScaleX);
-        float cy = (float)(VideoPanel.ActualHeight * 0.5 * VideoPanel.CompositionScaleY);
-        AnimateZoomAt(1f, cx, cy, withHud: withHud && wasZoomed);
+        bool wasTransformed = MathF.Abs(_renderer.Zoom - 1f) > 0.01f
+            || MathF.Abs(_targetZoom - 1f) > 0.01f
+            || MathF.Abs(_renderer.PanX) > 2f
+            || MathF.Abs(_renderer.PanY) > 2f;
+        _targetZoom = 1f;
+        _targetPanX = 0f;
+        _targetPanY = 0f;
+        _zoomAnimating = true;
+        UpdateZoomBadge(1f);
+        if (withHud && wasTransformed)
+            ShowHud(ZoomResetGlyph, "100%");
     }
 
     private void AnimateZoomAt(float targetZoom, float focusPixelX, float focusPixelY, bool withHud = true)
     {
         if (!_mediaOpen || _renderer is null || VideoPanel.Visibility != Visibility.Visible) return;
 
-        float clampedTarget = float.IsFinite(targetZoom) ? Math.Clamp(targetZoom, 1f, 12f) : 1f;
+        float clampedTarget = float.IsFinite(targetZoom) ? Math.Clamp(targetZoom, VideoRenderer.MinZoom, VideoRenderer.MaxZoom) : 1f;
         double w = VideoPanel.ActualWidth * VideoPanel.CompositionScaleX;
         double h = VideoPanel.ActualHeight * VideoPanel.CompositionScaleY;
 
-        if (clampedTarget <= 1.01f)
+        if (!float.IsFinite(focusPixelX)) focusPixelX = (float)(w * 0.5);
+        if (!float.IsFinite(focusPixelY)) focusPixelY = (float)(h * 0.5);
+
+        float ratio = clampedTarget / Math.Max(VideoRenderer.MinZoom, _targetZoom);
+        float cx = focusPixelX - (float)(w * 0.5);
+        float cy = focusPixelY - (float)(h * 0.5);
+        _targetPanX = cx - (cx - _targetPanX) * ratio;
+        _targetPanY = cy - (cy - _targetPanY) * ratio;
+        _targetZoom = clampedTarget;
+        if (MathF.Abs(_targetZoom - 1f) < 0.005f)
         {
             _targetZoom = 1f;
             _targetPanX = 0f;
@@ -2376,42 +2431,29 @@ public sealed partial class MainWindow : Window
         }
         else
         {
-            if (!float.IsFinite(focusPixelX)) focusPixelX = (float)(w * 0.5);
-            if (!float.IsFinite(focusPixelY)) focusPixelY = (float)(h * 0.5);
-
-            float ratio = clampedTarget / Math.Max(1f, _targetZoom);
-            float cx = focusPixelX - (float)(w * 0.5);
-            float cy = focusPixelY - (float)(h * 0.5);
-            _targetPanX = cx - (cx - _targetPanX) * ratio;
-            _targetPanY = cy - (cy - _targetPanY) * ratio;
-            _targetZoom = clampedTarget;
             ClampTargetPan(w, h);
         }
 
         _zoomAnimating = true;
         UpdateZoomBadge(_targetZoom);
         if (withHud)
-            ShowHud(_targetZoom > 1.01f ? ZoomInGlyph : ZoomResetGlyph, $"{Math.Round(_targetZoom * 100f)}%");
+            ShowHud(MathF.Abs(_targetZoom - 1f) > 0.01f ? ZoomInGlyph : ZoomResetGlyph, $"{Math.Round(_targetZoom * 100f)}%");
     }
 
     private void ClampTargetPan(double viewW, double viewH)
     {
-        if (_targetZoom <= 1.01f)
-        {
-            _targetZoom = 1f;
-            _targetPanX = 0f;
-            _targetPanY = 0f;
-            return;
-        }
-
         double contentW = _isPhoto ? _photoW : (ActiveMediaInfo?.DisplayWidth ?? 0);
         double contentH = _isPhoto ? _photoH : (ActiveMediaInfo?.DisplayHeight ?? 0);
         if (contentW <= 0 || contentH <= 0 || viewW <= 0 || viewH <= 0)
             return;
 
         double scale = Math.Min(viewW / contentW, viewH / contentH);
-        float maxPanX = (float)Math.Max(0.0, (contentW * scale * _targetZoom - viewW) * 0.5);
-        float maxPanY = (float)Math.Max(0.0, (contentH * scale * _targetZoom - viewH) * 0.5);
+        double scaledW = contentW * scale * _targetZoom;
+        double scaledH = contentH * scale * _targetZoom;
+        double marginX = Math.Min(scaledW * 0.5, 24.0);
+        double marginY = Math.Min(scaledH * 0.5, 24.0);
+        float maxPanX = (float)Math.Max(0.0, (scaledW + viewW) * 0.5 - marginX);
+        float maxPanY = (float)Math.Max(0.0, (scaledH + viewH) * 0.5 - marginY);
         _targetPanX = Math.Clamp(_targetPanX, -maxPanX, maxPanX);
         _targetPanY = Math.Clamp(_targetPanY, -maxPanY, maxPanY);
     }
@@ -2420,7 +2462,12 @@ public sealed partial class MainWindow : Window
     {
         if (!_mediaOpen || _renderer is null || VideoPanel.Visibility != Visibility.Visible) return;
         float target = _targetZoom * factor;
-        if (isZoomOut && target < 1.04f) target = 1f;
+        // Soft magnetic detent at 100% when crossing 1.0 in either direction; allows zooming down to 5%.
+        if ((isZoomOut && _targetZoom > 1.02f && target < 1.02f && target > 0.88f)
+            || (!isZoomOut && _targetZoom < 0.98f && target > 0.98f && target < 1.12f))
+        {
+            target = 1f;
+        }
         AnimateZoomAt(target, focusPx, focusPy);
     }
 
@@ -2436,9 +2483,12 @@ public sealed partial class MainWindow : Window
         Root.Focus(FocusState.Programmatic);
         _suppressNextTap = false;
 
-        if (!_mediaOpen || _renderer is null || _renderer.Zoom <= 1.01f) return;
+        if (!_mediaOpen || _renderer is null) return;
         var pt = e.GetCurrentPoint(VideoPanel);
-        if (!pt.Properties.IsLeftButtonPressed) return;
+        bool isMiddle = pt.Properties.IsMiddleButtonPressed;
+        bool isLeft = pt.Properties.IsLeftButtonPressed;
+        // Middle mouse button pans the canvas at any zoom (5%..1200%); LMB pans when zoomed in.
+        if (!isMiddle && !(isLeft && _renderer.Zoom > 1.01f)) return;
 
         _zoomAnimating = false;
         _targetZoom = _renderer.Zoom;
@@ -2475,6 +2525,7 @@ public sealed partial class MainWindow : Window
             _targetZoom = _renderer.Zoom;
             _targetPanX = _renderer.PanX;
             _targetPanY = _renderer.PanY;
+            UpdateZoomBadge();
             e.Handled = true;
         }
     }
