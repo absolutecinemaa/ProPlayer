@@ -1575,8 +1575,10 @@ int32_t ffp_grab_bgra(void* h, int64_t us, int32_t out_w, int32_t out_h, uint8_t
     FFP* f = (FFP*)h;
     if (!f || !f->vdec || !out || out_w <= 0 || out_h <= 0) return AVERROR(EINVAL);
 
-    int ret = ffp_seek_us(h, us);
-    if (ret < 0 && (us > 0 || f->has_frame)) return ret;
+    if (us > 0 || f->has_frame) {
+        int ret = ffp_seek_us(h, us);
+        if (ret < 0) return ret;
+    }
 
     FFPFrame fr;
     memset(&fr, 0, sizeof(fr));

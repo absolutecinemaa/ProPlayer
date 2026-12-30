@@ -827,36 +827,37 @@ public sealed partial class MainWindow : Window
         if (_mediaOpen && !_isPhoto && _player is not null && !_player.Info.HasVideo)
             WaveformView.TickAnimation(dt);
 
-        if (_renderer is null) return;
-
-        if (_zoomAnimating)
+        if (_renderer is not null)
         {
-            double viewW = VideoPanel.ActualWidth * VideoPanel.CompositionScaleX;
-            double viewH = VideoPanel.ActualHeight * VideoPanel.CompositionScaleY;
-            ClampTargetPan(viewW, viewH);
-
-            float alpha = 1f - MathF.Exp(-16f * (float)dt);
-            float nextZoom = _renderer.Zoom + (_targetZoom - _renderer.Zoom) * alpha;
-            float nextPanX = _renderer.PanX + (_targetPanX - _renderer.PanX) * alpha;
-            float nextPanY = _renderer.PanY + (_targetPanY - _renderer.PanY) * alpha;
-
-            if (MathF.Abs(_targetZoom - nextZoom) < 0.002f &&
-                MathF.Abs(_targetPanX - nextPanX) < 0.3f &&
-                MathF.Abs(_targetPanY - nextPanY) < 0.3f)
+            if (_zoomAnimating)
             {
-                _renderer.SetViewTransform(_targetZoom, _targetPanX, _targetPanY);
-                _targetZoom = _renderer.Zoom;
-                _targetPanX = _renderer.PanX;
-                _targetPanY = _renderer.PanY;
-                _zoomAnimating = false;
+                double viewW = VideoPanel.ActualWidth * VideoPanel.CompositionScaleX;
+                double viewH = VideoPanel.ActualHeight * VideoPanel.CompositionScaleY;
+                ClampTargetPan(viewW, viewH);
+
+                float alpha = 1f - MathF.Exp(-16f * (float)dt);
+                float nextZoom = _renderer.Zoom + (_targetZoom - _renderer.Zoom) * alpha;
+                float nextPanX = _renderer.PanX + (_targetPanX - _renderer.PanX) * alpha;
+                float nextPanY = _renderer.PanY + (_targetPanY - _renderer.PanY) * alpha;
+
+                if (MathF.Abs(_targetZoom - nextZoom) < 0.002f &&
+                    MathF.Abs(_targetPanX - nextPanX) < 0.3f &&
+                    MathF.Abs(_targetPanY - nextPanY) < 0.3f)
+                {
+                    _renderer.SetViewTransform(_targetZoom, _targetPanX, _targetPanY);
+                    _targetZoom = _renderer.Zoom;
+                    _targetPanX = _renderer.PanX;
+                    _targetPanY = _renderer.PanY;
+                    _zoomAnimating = false;
+                }
+                else
+                {
+                    _renderer.SetViewTransform(nextZoom, nextPanX, nextPanY);
+                }
             }
-            else
-            {
-                _renderer.SetViewTransform(nextZoom, nextPanX, nextPanY);
-            }
+
+            UpdateGpuGlassBlur();
         }
-
-        UpdateGpuGlassBlur();
 
         if (_brawPlayer is not null)
         {
@@ -877,7 +878,7 @@ public sealed partial class MainWindow : Window
                 if (!_brawPlayer.TryTakeFrame(out _next)) break;
             }
 
-            if (_shown is not null && !ReferenceEquals(_shown, _uploaded))
+            if (_renderer is not null && _shown is not null && !ReferenceEquals(_shown, _uploaded))
             {
                 _renderer.Upload(_shown);
                 _uploaded = _shown;
@@ -917,7 +918,7 @@ public sealed partial class MainWindow : Window
                 if (!_player.TryTakeFrame(out _next)) break;
             }
 
-            if (_shown is not null && !ReferenceEquals(_shown, _uploaded))
+            if (_renderer is not null && _shown is not null && !ReferenceEquals(_shown, _uploaded))
             {
                 _renderer.Upload(_shown);
                 _uploaded = _shown;
@@ -942,7 +943,7 @@ public sealed partial class MainWindow : Window
                 WaveformView.SetPosition(pos / 1_000_000.0);
         }
 
-        _renderer.Render();
+        _renderer?.Render();
     }
 
     private static float EvaluateEasedOpacity(double now, double startTime, double duration, float from, float to)
