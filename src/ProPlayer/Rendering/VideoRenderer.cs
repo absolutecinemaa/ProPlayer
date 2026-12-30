@@ -162,6 +162,9 @@ public sealed class VideoRenderer : IDisposable
     private int _blurTopPx, _blurBottomPx;
     private float _blurBottomOpacity = 1f;
     private GlassRegion _glassPrimary, _glassSecondary;
+    private bool _blurEnabled = true;
+
+    public void SetBlurEnabled(bool enabled) => _blurEnabled = enabled;
 
     public void SetChromeBlur(int topPixels, int bottomPixels, float bottomOpacity = 1f)
     {
@@ -689,33 +692,39 @@ public sealed class VideoRenderer : IDisposable
             DrawVideoPass(_width, _height, _zoom, _panX, _panY, _checkerboard, forceOpaqueBlack: false);
         }
 
-        // 2) quarter-res dual-pass 9-tap separable optical Gaussian blur (silky-smooth, zero pixel blocks)
-        Blit(_sceneSrv!, _blurARtv, 0, 0, _blurAW, _blurAH, 1f / _blurAW, 1f / _blurAH);
-        BlitGaussian(_blurASrv!, _blurBRtv!, _blurAW, _blurAH, 1.6f / _blurAW, 0f);
-        BlitGaussian(_blurBSrv!, _blurARtv!, _blurAW, _blurAH, 0f, 1.6f / _blurAH);
-        BlitGaussian(_blurASrv!, _blurBRtv!, _blurAW, _blurAH, 3.2f / _blurAW, 0f);
-        BlitGaussian(_blurBSrv!, _blurARtv!, _blurAW, _blurAH, 0f, 3.2f / _blurAH);
+        if (_blurEnabled)
+        {
+            // 2) quarter-res dual-pass 9-tap separable optical Gaussian blur (silky-smooth, zero pixel blocks)
+            Blit(_sceneSrv!, _blurARtv, 0, 0, _blurAW, _blurAH, 1f / _blurAW, 1f / _blurAH);
+            BlitGaussian(_blurASrv!, _blurBRtv!, _blurAW, _blurAH, 1.6f / _blurAW, 0f);
+            BlitGaussian(_blurBSrv!, _blurARtv!, _blurAW, _blurAH, 0f, 1.6f / _blurAH);
+            BlitGaussian(_blurASrv!, _blurBRtv!, _blurAW, _blurAH, 3.2f / _blurAW, 0f);
+            BlitGaussian(_blurBSrv!, _blurARtv!, _blurAW, _blurAH, 0f, 3.2f / _blurAH);
+        }
 
         // 3) present the sharp scene (direct overwrite to preserve premultiplied alpha 0..1)
         _context.OMSetRenderTargets(_rtv, null!);
         _context.OMSetBlendState(null);
         Blit(_sceneSrv!, null, 0, 0, _width, _height, 1f / _width, 1f / _height);
 
-        // 4) frosted strips behind the top/bottom chrome (alpha-graded, no hard edge)
-        if (_blurTopPx > 0)
-            Blit(_blurASrv!, null, 0, 0, _width, _blurTopPx, 1f / _width, 1f / _height, useAlphaBlend: true);
-
-        if (_blurBottomPx > 0 && _blurBottomOpacity > 0.001f)
+        if (_blurEnabled)
         {
-            int top = _height - _blurBottomPx;
-            int fadeEnd = top + (int)(_blurBottomPx * 0.72f);
-            Blit(_blurASrv!, null, 0, top, _width, _blurBottomPx,
-                 1f / _width, 1f / _height, top, fadeEnd, _blurBottomOpacity, useAlphaBlend: true);
-        }
+            // 4) frosted strips behind the top/bottom chrome (alpha-graded, no hard edge)
+            if (_blurTopPx > 0)
+                Blit(_blurASrv!, null, 0, 0, _width, _blurTopPx, 1f / _width, 1f / _height, useAlphaBlend: true);
 
-        // 5) rounded-rect frosted glass regions (floating capsule, side drawer)
-        BlitGlassRegion(_glassPrimary);
-        BlitGlassRegion(_glassSecondary);
+            if (_blurBottomPx > 0 && _blurBottomOpacity > 0.001f)
+            {
+                int top = _height - _blurBottomPx;
+                int fadeEnd = top + (int)(_blurBottomPx * 0.72f);
+                Blit(_blurASrv!, null, 0, top, _width, _blurBottomPx,
+                     1f / _width, 1f / _height, top, fadeEnd, _blurBottomOpacity, useAlphaBlend: true);
+            }
+
+            // 5) rounded-rect frosted glass regions (floating capsule, side drawer)
+            BlitGlassRegion(_glassPrimary);
+            BlitGlassRegion(_glassSecondary);
+        }
 
         // 6) zero-copy clean projector outputs (submit without waiting on extra vsync)
         RenderProjectors(hasVideo);
@@ -816,8 +825,8 @@ public sealed class VideoRenderer : IDisposable
         if (!(region.Width > 0f) || !(region.Height > 0f) || !(region.Opacity > 0.001f))
             return;
 
-        // Expand viewport to draw wide, soft GPU drop shadow around the floating smoked-glass capsule.
-        const float shadowPad = 68f;
+        // Generous 96px padding with true Gaussian shadow falloff (sigma=26px -> <0.0001 at 80px, zero clipping)
+        const float shadowPad = 96f;
         float rx = region.X;
         float ry = region.Y;
         float rw = region.Width;
@@ -918,16 +927,18 @@ public sealed class VideoRenderer : IDisposable
                 float2 q = abs(rel) - halfSize + radius;
                 float dist = length(max(q, 0.0)) + min(max(q.x, q.y), 0.0) - radius;
 
-                // Wide, softly diffused drop shadow outside the capsule
+                // True Gaussian drop shadow: decays to <0.0001 well inside 96px viewport (zero rectangular clip on white)
                 float2 sRel = rel - float2(0.0, 10.0);
-                float2 sq = abs(sRel) - (halfSize - 3.0) + radius;
-                float sDist = length(max(sq, 0.0)) + min(max(sq.x, sq.y), 0.0) - radius;
-                float shadowAlpha = exp(-max(sDist, 0.0) / 24.0) * 0.44 * RectParams.y;
+                float2 sq = abs(sRel) - (halfSize - 4.0) + radius;
+                float sDist = max(length(max(sq, 0.0)) + min(max(sq.x, sq.y), 0.0) - radius, 0.0);
+                float st = sDist / 26.0;
+                float shadowAlpha = exp(-st * st) * 0.42 * RectParams.y;
 
-                float insideMask = 1.0 - smoothstep(-0.75, 0.55, dist);
+                // Match XAML's rounded-rect boundary 1:1 (no inset -> no dark 1px inner ring on white backgrounds)
+                float insideMask = 1.0 - smoothstep(-0.5, 0.5, dist);
                 if (insideMask < 0.001)
                 {
-                    if (shadowAlpha < 0.002) discard;
+                    if (shadowAlpha < 0.0015) discard;
                     return float4(0.0, 0.0, 0.0, shadowAlpha);
                 }
 
@@ -939,20 +950,17 @@ public sealed class VideoRenderer : IDisposable
                 float grain = frac(sin(dot(i.pos.xy, float2(12.9898, 78.233))) * 43758.5453) - 0.5;
                 rgb = saturate(rgb + grain * 0.014);
 
-                // Subtle dark outer glass rim (separates cleanly from bright backgrounds without white halo)
-                float outerRim = smoothstep(-1.6, -0.2, dist) * 0.34;
-                rgb *= (1.0 - outerRim);
-
-                // Faint top-edge specular sheen fading toward left/right edges (thick smoked glass feel)
+                // Faint top-edge specular sheen fading smoothly toward left/right edges
                 float u = saturate((i.pos.x - RectOrigin.x) / max(1.0, RectOrigin.z));
                 float horizFade = saturate(1.0 - pow(u * 2.0 - 1.0, 2.0));
-                float topBand = (1.0 - smoothstep(0.0, 1.6, i.pos.y - RectOrigin.y)) * smoothstep(-3.0, -0.6, dist);
-                rgb = saturate(rgb + topBand * horizFade * 0.14);
+                float topBand = (1.0 - smoothstep(0.0, 1.5, i.pos.y - RectOrigin.y)) * smoothstep(-3.0, -0.5, dist);
+                rgb = saturate(rgb + topBand * horizFade * 0.08);
 
-                // Blend capsule edge smoothly into the drop shadow
+                // Clean transition: blurred glass strictly inside, soft Gaussian shadow strictly outside
                 float glassAlpha = insideMask * RectParams.y * c.a;
-                float outAlpha = max(glassAlpha, shadowAlpha * (1.0 - insideMask));
-                float3 outRgb = lerp(float3(0.0, 0.0, 0.0), rgb, saturate(glassAlpha / max(0.0001, outAlpha)));
+                float outsideShadow = shadowAlpha * (1.0 - insideMask);
+                float outAlpha = glassAlpha + outsideShadow;
+                float3 outRgb = (outAlpha > 0.0001) ? (rgb * glassAlpha) / outAlpha : float3(0.0, 0.0, 0.0);
                 return float4(outRgb, outAlpha);
             }
             if (Grad.z > 0.5)

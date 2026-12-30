@@ -196,6 +196,7 @@
   "settings.btn.screenshot": "Скриншот",
   "settings.btn.fullscreen": "Полный экран",
   "settings.show_waveform": "Показывать волну (waveform) для аудио",
+  "settings.solid_fill": "Solid fill (без блюра, для слабых ПК)",
   "settings.diagnosticsHeader": "Диагностика и багрепорты",
   "settings.copyLog": "Копировать лог",
   "settings.openLogFolder": "Открыть папку",

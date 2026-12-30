@@ -196,6 +196,7 @@
   "settings.btn.screenshot": "Screenshot",
   "settings.btn.fullscreen": "Fullscreen",
   "settings.show_waveform": "Show audio waveform",
+  "settings.solid_fill": "Solid fill (no blur, low-end PCs)",
   "settings.diagnosticsHeader": "Diagnostics & bug reports",
   "settings.copyLog": "Copy log",
   "settings.openLogFolder": "Open folder",

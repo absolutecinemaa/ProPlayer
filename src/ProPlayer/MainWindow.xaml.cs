@@ -59,6 +59,9 @@ public sealed partial class MainWindow : Window
     private enum DrawerTab { Info, Markers, Subtitles }
 
     private static readonly Brush FloatingBarBrush = CreateFloatingBarBrush();
+    private static readonly SolidColorBrush SolidFillBarBrush = new(Color.FromArgb(0xFA, 0x1A, 0x1C, 0x22));
+    private static readonly SolidColorBrush SolidFillDrawerBrush = new(Color.FromArgb(0xFA, 0x18, 0x1A, 0x20));
+    private static readonly SolidColorBrush SolidFillFullWidthBrush = new(Color.FromArgb(0xF5, 0x16, 0x18, 0x1E));
     private static readonly SolidColorBrush FloatingBarBorderBrush = new(Color.FromArgb(0x00, 0x00, 0x00, 0x00));
     private static readonly Brush FullWidthBarBrush = CreateFullWidthBarBrush();
     private static readonly SolidColorBrush TransparentBrush = new(Color.FromArgb(0, 0, 0, 0));
@@ -121,7 +124,7 @@ public sealed partial class MainWindow : Window
     private TimeDisplayMode _timeMode;
     private PlayerBarStyle _barStyle;
 
-    private readonly bool _hasAcrylicBackdrop;
+    private bool _hasAcrylicBackdrop;
     private readonly List<ProjectorWindow> _projectors = new();
     private bool _projectorsRestored;
 
@@ -323,9 +326,17 @@ public sealed partial class MainWindow : Window
         };
         _smtc.NextRequested += (_, _) => { if (_isPhoto) StepPhoto(1); else SeekBy(5_000_000); };
         _smtc.PreviousRequested += (_, _) => { if (_isPhoto) StepPhoto(-1); else SeekBy(-5_000_000); };
-        _hasAcrylicBackdrop = true;
-        Root.Background = TransparentBrush;
-        SystemBackdrop = new FrostedAcrylicBackdrop(hwnd);
+        _hasAcrylicBackdrop = !_settings.SolidFillUi;
+        if (_hasAcrylicBackdrop)
+        {
+            Root.Background = TransparentBrush;
+            SystemBackdrop = new FrostedAcrylicBackdrop(hwnd);
+        }
+        else
+        {
+            Root.Background = DarkWindowBrush;
+            SystemBackdrop = null;
+        }
 
         int dwmValue;
         if (Environment.OSVersion.Version.Build >= 22621)
@@ -679,6 +690,7 @@ public sealed partial class MainWindow : Window
     {
         if (_renderer is not null) return;
         _renderer = new VideoRenderer(VideoPanel);
+        _renderer.SetBlurEnabled(!_settings.SolidFillUi);
         _renderer.SetCheckerboard(_checkerboard);
         _renderer.SetLut(_activeLut);
         UpdateSwapChainSize();
@@ -1104,7 +1116,7 @@ public sealed partial class MainWindow : Window
             PlayerBar.CornerRadius = new CornerRadius(20);
             PlayerBar.BorderThickness = new Thickness(0);
             PlayerBar.BorderBrush = FloatingBarBorderBrush;
-            PlayerBar.Background = FloatingBarBrush;
+            PlayerBar.Background = _settings.SolidFillUi ? SolidFillBarBrush : FloatingBarBrush;
             PlayerBarContent.Padding = new Thickness(22, 14, 22, 16);
             SideDrawer.Margin = new Thickness(0, 62, 16, 142);
         }
@@ -1116,10 +1128,15 @@ public sealed partial class MainWindow : Window
             PlayerBar.CornerRadius = new CornerRadius(0);
             PlayerBar.BorderThickness = new Thickness(0);
             PlayerBar.BorderBrush = TransparentBrush;
-            PlayerBar.Background = FullWidthBarBrush;
+            PlayerBar.Background = _settings.SolidFillUi ? SolidFillFullWidthBrush : FullWidthBarBrush;
             PlayerBarContent.Padding = new Thickness(28, 36, 28, 16);
             SideDrawer.Margin = new Thickness(0, 62, 16, 130);
         }
+
+        SideDrawer.Background = _settings.SolidFillUi
+            ? SolidFillDrawerBrush
+            : GetBrush("GlassSurfaceStrongBrush", Color.FromArgb(0xAD, 0x0C, 0x0E, 0x14));
+        _renderer?.SetBlurEnabled(!_settings.SolidFillUi);
 
         UpdateSubtitleShift(animate: _compositionReady);
         UpdateResponsiveBarControls();
@@ -6019,6 +6036,7 @@ public sealed partial class MainWindow : Window
         var btnScreenshot = MakeToggle(_settings.ShowScreenshotButton);
         var btnFullscreen = MakeToggle(_settings.ShowFullscreenButton);
         var btnWaveform = MakeToggle(_settings.ShowAudioWaveform);
+        var solidFillToggle = MakeToggle(_settings.SolidFillUi);
 
         var buttonsHeader = new TextBlock
         {
@@ -6040,6 +6058,7 @@ public sealed partial class MainWindow : Window
 
         var interfaceTab = new StackPanel { Spacing = 8, VerticalAlignment = VerticalAlignment.Top, Visibility = Visibility.Collapsed };
         interfaceTab.Children.Add(barStyleRadios);
+        interfaceTab.Children.Add(MakeToggleRow(Loc.T("settings.solid_fill"), solidFillToggle));
         interfaceTab.Children.Add(MakeDivider());
         interfaceTab.Children.Add(buttonsHeader);
         interfaceTab.Children.Add(buttonsList);
@@ -6329,8 +6348,24 @@ public sealed partial class MainWindow : Window
             _settings.ShowSpeedButton = btnSpeed.IsOn;
             _settings.ShowMarkerButton = btnMarker.IsOn;
             _settings.ShowScreenshotButton = btnScreenshot.IsOn;
+            bool prevSolid = _settings.SolidFillUi;
             _settings.ShowFullscreenButton = btnFullscreen.IsOn;
             _settings.ShowAudioWaveform = btnWaveform.IsOn;
+            _settings.SolidFillUi = solidFillToggle.IsOn;
+            if (prevSolid != _settings.SolidFillUi)
+            {
+                _hasAcrylicBackdrop = !_settings.SolidFillUi;
+                if (_hasAcrylicBackdrop)
+                {
+                    Root.Background = TransparentBrush;
+                    SystemBackdrop = new FrostedAcrylicBackdrop(WinRT.Interop.WindowNative.GetWindowHandle(this));
+                }
+                else
+                {
+                    SystemBackdrop = null;
+                    Root.Background = DarkWindowBrush;
+                }
+            }
             if (!saveProjectors.IsOn)
                 _settings.SavedProjectorDisplays.Clear();
             SettingsStore.Save(_settings);

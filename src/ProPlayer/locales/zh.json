@@ -196,6 +196,7 @@
   "settings.btn.screenshot": "截图",
   "settings.btn.fullscreen": "全屏",
   "settings.show_waveform": "显示音频波形",
+  "settings.solid_fill": "纯色填充（无模糊，适合低配电脑）",
   "settings.diagnosticsHeader": "诊断与错误报告",
   "settings.copyLog": "复制日志",
   "settings.openLogFolder": "打开文件夹",

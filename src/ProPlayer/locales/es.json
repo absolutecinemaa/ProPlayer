@@ -196,6 +196,7 @@
   "settings.btn.screenshot": "Captura",
   "settings.btn.fullscreen": "Pantalla completa",
   "settings.show_waveform": "Mostrar forma de onda de audio",
+  "settings.solid_fill": "Solid fill (sin desenfoque, PC lentos)",
   "settings.diagnosticsHeader": "Diagnóstico e informes",
   "settings.copyLog": "Copiar registro",
   "settings.openLogFolder": "Abrir carpeta",

@@ -39,6 +39,7 @@ public sealed class AppSettings
     public bool ShowScreenshotButton { get; set; } = true;
     public bool ShowFullscreenButton { get; set; } = true;
     public bool ShowAudioWaveform { get; set; } = true;
+    public bool SolidFillUi { get; set; } = false;
 }
 
 /// <summary>
