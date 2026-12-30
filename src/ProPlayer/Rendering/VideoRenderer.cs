@@ -1,0 +1,1140 @@
+using System.Numerics;
+using System.Runtime.InteropServices;
+using System.Text;
+using Microsoft.UI.Xaml.Controls;
+using ProPlayer.Media;
+using SharpGen.Runtime;
+using Vortice.Direct3D;
+using Vortice.Direct3D11;
+using Vortice.DXGI;
+using Vortice.Mathematics;
+
+namespace ProPlayer.Rendering;
+
+/// <summary>
+/// Rounded-rectangle frosted glass region in render-target pixel coordinates.
+/// Regions with non-positive size or Opacity &lt;= 0.001 are skipped.
+/// </summary>
+public readonly record struct GlassRegion(float X, float Y, float Width, float Height, float CornerRadius, float Opacity);
+
+/// <summary>
+/// D3D11 presentation for the SwapChainPanel: YUV/RGBA planes in, shader does
+/// colour conversion, range expansion and alpha compositing over a checkerboard.
+/// </summary>
+public sealed class VideoRenderer : IDisposable
+{
+    private const int MaxPlanes = 6;
+    private const int DxgiStatusOccluded = 0x087A0001;
+
+    private sealed class ProjectorTarget : IDisposable
+    {
+        public int Id { get; }
+        public IDXGISwapChain1 SwapChain { get; }
+        public ID3D11RenderTargetView Rtv { get; set; }
+        public int Width { get; set; }
+        public int Height { get; set; }
+
+        public ProjectorTarget(int id, IDXGISwapChain1 swapChain, ID3D11RenderTargetView rtv, int width, int height)
+        {
+            Id = id;
+            SwapChain = swapChain;
+            Rtv = rtv;
+            Width = width;
+            Height = height;
+        }
+
+        public void Dispose()
+        {
+            Rtv.Dispose();
+            SwapChain.Dispose();
+        }
+    }
+
+    private readonly SwapChainPanel _panel;
+    private readonly List<ProjectorTarget> _projectors = new();
+    private int _nextProjectorId = 1;
+
+    private ID3D11Device _device = null!;
+    private ID3D11DeviceContext _context = null!;
+    private IDXGISwapChain1 _swapChain = null!;
+    private ID3D11RenderTargetView _rtv = null!;
+    private ID3D11VertexShader _vs = null!;
+    private ID3D11PixelShader _ps = null!;
+    private ID3D11Buffer _cb = null!;
+    private ID3D11SamplerState _sampler = null!;
+
+    private readonly ID3D11Texture2D?[] _textures = new ID3D11Texture2D?[MaxPlanes];
+    private readonly ID3D11ShaderResourceView?[] _srvs = new ID3D11ShaderResourceView?[MaxPlanes];
+    private readonly int[] _texW = new int[MaxPlanes];
+    private readonly int[] _texH = new int[MaxPlanes];
+    private readonly Format[] _texFormat = new Format[MaxPlanes];
+
+    private ID3D11Texture3D? _lutTex;
+    private ID3D11ShaderResourceView? _lutSrv;
+    private int _lutSize;
+    private Vector3 _lutDomainMin = Vector3.Zero;
+    private Vector3 _lutDomainMax = Vector3.One;
+
+    private int _width;
+    private int _height;
+
+    private int _videoW;
+    private int _videoH;
+    private int _layout;
+    private int _depth = 8;
+    private bool _hasAlpha;
+    private int _colorSpace;
+    private int _colorRange;
+    private int _rotation;
+
+    private bool _initialized;
+    private bool _checkerboard = true;
+    private float _zoom = 1f;
+    private float _panX;
+    private float _panY;
+
+    public float Zoom => _zoom;
+    public float PanX => _panX;
+    public float PanY => _panY;
+
+    public void SetViewTransform(float zoom, float panX, float panY)
+    {
+        float clampedZoom = float.IsFinite(zoom) ? Math.Clamp(zoom, 1f, 12f) : 1f;
+        if (clampedZoom <= 1.001f)
+        {
+            _zoom = 1f;
+            _panX = 0f;
+            _panY = 0f;
+            return;
+        }
+
+        _zoom = clampedZoom;
+        _panX = float.IsFinite(panX) ? panX : 0f;
+        _panY = float.IsFinite(panY) ? panY : 0f;
+        ClampPan();
+    }
+
+    public void ResetViewTransform() => SetViewTransform(1f, 0f, 0f);
+
+    public void ZoomAt(float newZoom, float focusPixelX, float focusPixelY)
+    {
+        float oldZoom = _zoom;
+        float clampedNewZoom = float.IsFinite(newZoom) ? Math.Clamp(newZoom, 1f, 12f) : 1f;
+        if (clampedNewZoom <= 1.001f)
+        {
+            SetViewTransform(1f, 0f, 0f);
+            return;
+        }
+
+        if (!float.IsFinite(focusPixelX)) focusPixelX = _width * 0.5f;
+        if (!float.IsFinite(focusPixelY)) focusPixelY = _height * 0.5f;
+
+        float cx = focusPixelX - _width * 0.5f;
+        float cy = focusPixelY - _height * 0.5f;
+        float ratio = clampedNewZoom / oldZoom;
+        float newPanX = cx - (cx - _panX) * ratio;
+        float newPanY = cy - (cy - _panY) * ratio;
+        SetViewTransform(clampedNewZoom, newPanX, newPanY);
+    }
+
+    private void ClampPan()
+    {
+        if (_zoom <= 1.001f)
+        {
+            _zoom = 1f;
+            _panX = 0f;
+            _panY = 0f;
+            return;
+        }
+
+        if (_videoW <= 0 || _videoH <= 0 || _width <= 0 || _height <= 0)
+            return;
+
+        double videoW = _rotation is 1 or 3 ? _videoH : _videoW;
+        double videoH = _rotation is 1 or 3 ? _videoW : _videoH;
+        double scale = Math.Min(_width / videoW, _height / videoH);
+        double scaledW = videoW * scale * _zoom;
+        double scaledH = videoH * scale * _zoom;
+        float maxPanX = (float)Math.Max(0.0, (scaledW - _width) * 0.5);
+        float maxPanY = (float)Math.Max(0.0, (scaledH - _height) * 0.5);
+        _panX = Math.Clamp(_panX, -maxPanX, maxPanX);
+        _panY = Math.Clamp(_panY, -maxPanY, maxPanY);
+    }
+
+    // Offscreen scene + two blur levels for the frosted chrome strips.
+    private ID3D11VertexShader? _blitVs;
+    private ID3D11PixelShader? _blitPs;
+    private ID3D11Buffer? _blitCb;
+    private ID3D11BlendState? _alphaBlend;
+    private ID3D11Texture2D? _sceneTex, _blurATex, _blurBTex, _blurCTex, _blurDTex;
+    private ID3D11RenderTargetView? _sceneRtv, _blurARtv, _blurBRtv, _blurCRtv, _blurDRtv;
+    private ID3D11ShaderResourceView? _sceneSrv, _blurASrv, _blurBSrv, _blurCSrv, _blurDSrv;
+    private int _sceneW, _sceneH, _blurAW, _blurAH, _blurBW, _blurBH, _blurCW, _blurCH, _blurDW, _blurDH;
+    private int _blurTopPx, _blurBottomPx;
+    private float _blurBottomOpacity = 1f;
+    private GlassRegion _glassPrimary, _glassSecondary;
+
+    public void SetChromeBlur(int topPixels, int bottomPixels, float bottomOpacity = 1f)
+    {
+        _blurTopPx = Math.Max(0, topPixels);
+        _blurBottomPx = Math.Max(0, bottomPixels);
+        _blurBottomOpacity = Math.Clamp(bottomOpacity, 0f, 1f);
+    }
+
+    public void SetGlassRegions(GlassRegion primary, GlassRegion secondary = default)
+    {
+        _glassPrimary = primary;
+        _glassSecondary = secondary;
+    }
+
+    public void SetCheckerboard(bool on) => _checkerboard = on;
+
+    public void SetLut(Lut3D? lut)
+    {
+        if (!_initialized) return;
+
+        _lutSrv?.Dispose();
+        _lutTex?.Dispose();
+        _lutSrv = null;
+        _lutTex = null;
+
+        if (lut is null)
+        {
+            _lutSize = 0;
+            _lutDomainMin = Vector3.Zero;
+            _lutDomainMax = Vector3.One;
+            return;
+        }
+
+        int size = lut.Size;
+        long requiredFloats = (long)size * size * size * 4;
+        if (size < 2 || size > 128 || lut.Data is null || lut.Data.Length < requiredFloats)
+        {
+            _lutSize = 0;
+            _lutDomainMin = Vector3.Zero;
+            _lutDomainMax = Vector3.One;
+            throw new ArgumentException($"Invalid 3D LUT data (size={size}).", nameof(lut));
+        }
+
+        var desc = new Texture3DDescription
+        {
+            Width = (uint)size,
+            Height = (uint)size,
+            Depth = (uint)size,
+            MipLevels = 1,
+            Format = Format.R32G32B32A32_Float,
+            Usage = ResourceUsage.Default,
+            BindFlags = BindFlags.ShaderResource,
+            CPUAccessFlags = CpuAccessFlags.None,
+            MiscFlags = ResourceOptionFlags.None,
+        };
+
+        uint rowPitch = (uint)(size * 16);
+        uint depthPitch = (uint)(size * size * 16);
+
+        var tex = _device.CreateTexture3D(desc);
+        _context.UpdateSubresource<float>(
+            new ReadOnlySpan<float>(lut.Data, 0, (int)requiredFloats), tex, 0u, rowPitch, depthPitch, null);
+
+        _lutTex = tex;
+        _lutSrv = _device.CreateShaderResourceView(tex, null);
+        _lutSize = size;
+        _lutDomainMin = lut.DomainMin;
+        _lutDomainMax = lut.DomainMax;
+    }
+
+    public VideoRenderer(SwapChainPanel panel)
+    {
+        _panel = panel;
+        Init();
+    }
+
+    public bool HasFrame { get; private set; }
+    public bool HasProjectors => _projectors.Count > 0;
+
+    public int AddProjector(SwapChainPanel panel)
+    {
+        if (!_initialized) return -1;
+
+        using var dxgiDevice = _device.QueryInterface<IDXGIDevice>();
+        using var adapter = dxgiDevice.GetAdapter();
+        using var factory = adapter.GetParent<IDXGIFactory2>();
+
+        int width = Math.Max(1, (int)Math.Round(panel.ActualWidth * panel.CompositionScaleX));
+        int height = Math.Max(1, (int)Math.Round(panel.ActualHeight * panel.CompositionScaleY));
+
+        var desc = new SwapChainDescription1
+        {
+            Width = (uint)width,
+            Height = (uint)height,
+            Format = Format.B8G8R8A8_UNorm,
+            Stereo = false,
+            SampleDescription = new SampleDescription(1, 0),
+            BufferUsage = Vortice.DXGI.Usage.RenderTargetOutput,
+            BufferCount = 2,
+            Scaling = Scaling.Stretch,
+            SwapEffect = SwapEffect.FlipSequential,
+            AlphaMode = Vortice.DXGI.AlphaMode.Premultiplied,
+            Flags = SwapChainFlags.None,
+        };
+
+        IDXGISwapChain1? swapChain = null;
+        ID3D11RenderTargetView? rtv = null;
+        try
+        {
+            swapChain = factory.CreateSwapChainForComposition(_device, desc, null!);
+            SwapChainPanelInterop.SetSwapChain(panel, swapChain.NativePointer);
+            using (var backBuffer = swapChain.GetBuffer<ID3D11Texture2D>(0))
+                rtv = _device.CreateRenderTargetView(backBuffer, null);
+
+            int id = _nextProjectorId++;
+            _projectors.Add(new ProjectorTarget(id, swapChain, rtv, width, height));
+            return id;
+        }
+        catch
+        {
+            rtv?.Dispose();
+            swapChain?.Dispose();
+            throw;
+        }
+    }
+
+    public void ResizeProjector(int id, int pixelWidth, int pixelHeight)
+    {
+        if (!_initialized) return;
+
+        ProjectorTarget? proj = null;
+        for (int i = 0; i < _projectors.Count; i++)
+        {
+            if (_projectors[i].Id == id)
+            {
+                proj = _projectors[i];
+                break;
+            }
+        }
+        if (proj is null) return;
+
+        pixelWidth = Math.Max(1, pixelWidth);
+        pixelHeight = Math.Max(1, pixelHeight);
+        if (pixelWidth == proj.Width && pixelHeight == proj.Height) return;
+
+        _context.OMSetRenderTargets((ID3D11RenderTargetView?)null!, null!);
+        proj.Rtv.Dispose();
+        proj.SwapChain.ResizeBuffers(2u, (uint)pixelWidth, (uint)pixelHeight, Format.B8G8R8A8_UNorm, SwapChainFlags.None);
+        using (var backBuffer = proj.SwapChain.GetBuffer<ID3D11Texture2D>(0))
+            proj.Rtv = _device.CreateRenderTargetView(backBuffer, null);
+
+        proj.Width = pixelWidth;
+        proj.Height = pixelHeight;
+    }
+
+    public void RemoveProjector(int id)
+    {
+        for (int i = 0; i < _projectors.Count; i++)
+        {
+            if (_projectors[i].Id == id)
+            {
+                var proj = _projectors[i];
+                _projectors.RemoveAt(i);
+                if (_initialized)
+                    _context.OMSetRenderTargets((ID3D11RenderTargetView?)null!, null!);
+                proj.Dispose();
+                return;
+            }
+        }
+    }
+
+    public void SetVideoInfo(MediaInfo info)
+    {
+        _videoW = info.Width;
+        _videoH = info.Height;
+        _layout = 0;
+        _depth = info.BitDepth;
+        _hasAlpha = info.HasAlpha;
+        _colorSpace = info.ColorSpace;
+        _colorRange = info.ColorRange;
+        _rotation = info.Rotation / 90;
+        HasFrame = false;
+    }
+
+    private void Init()
+    {
+        var levels = new[] { FeatureLevel.Level_11_1, FeatureLevel.Level_11_0, FeatureLevel.Level_10_1 };
+        Result r;
+
+        try
+        {
+            r = D3D11.D3D11CreateDevice((IDXGIAdapter?)null, DriverType.Hardware,
+                DeviceCreationFlags.BgraSupport, levels, out _device, out _context);
+        }
+        catch
+        {
+            r = D3D11.D3D11CreateDevice((IDXGIAdapter?)null, DriverType.Hardware,
+                DeviceCreationFlags.BgraSupport,
+                new[] { FeatureLevel.Level_11_0 }, out _device, out _context);
+        }
+        r.CheckError();
+
+        using var dxgiDevice = _device.QueryInterface<IDXGIDevice>();
+        using var adapter = dxgiDevice.GetAdapter();
+        using var factory = adapter.GetParent<IDXGIFactory2>();
+
+        _width = Math.Max(1, (int)(_panel.ActualWidth * _panel.CompositionScaleX));
+        _height = Math.Max(1, (int)(_panel.ActualHeight * _panel.CompositionScaleY));
+
+        var desc = new SwapChainDescription1
+        {
+            Width = (uint)_width,
+            Height = (uint)_height,
+            Format = Format.B8G8R8A8_UNorm,
+            Stereo = false,
+            SampleDescription = new SampleDescription(1, 0),
+            BufferUsage = Vortice.DXGI.Usage.RenderTargetOutput,
+            BufferCount = 2,
+            Scaling = Scaling.Stretch,
+            SwapEffect = SwapEffect.FlipSequential,
+            AlphaMode = Vortice.DXGI.AlphaMode.Premultiplied,
+            Flags = SwapChainFlags.None,
+        };
+
+        _swapChain = factory.CreateSwapChainForComposition(_device, desc, null!);
+        SwapChainPanelInterop.SetSwapChain(_panel, _swapChain.NativePointer);
+
+        using (var backBuffer = _swapChain.GetBuffer<ID3D11Texture2D>(0))
+            _rtv = _device.CreateRenderTargetView(backBuffer, null);
+
+        _vs = _device.CreateVertexShader(CompileShader(ShaderSource, "VSMain", "vs_5_0"), null!);
+        _ps = _device.CreatePixelShader(CompileShader(ShaderSource, "PSMain", "ps_5_0"), null!);
+
+        _cb = _device.CreateBuffer(
+            (uint)Marshal.SizeOf<ShaderParams>(),
+            BindFlags.ConstantBuffer,
+            ResourceUsage.Default,
+            CpuAccessFlags.None,
+            ResourceOptionFlags.None,
+            0u);
+
+        _sampler = _device.CreateSamplerState(new SamplerDescription
+        {
+            Filter = Filter.MinMagMipLinear,
+            AddressU = TextureAddressMode.Clamp,
+            AddressV = TextureAddressMode.Clamp,
+            AddressW = TextureAddressMode.Clamp,
+            MipLODBias = 0,
+            MaxAnisotropy = 1,
+            ComparisonFunc = ComparisonFunction.Never,
+            BorderColor = new Color4(0, 0, 0, 0),
+            MinLOD = 0,
+            MaxLOD = float.MaxValue,
+        });
+
+        _blitVs = _device.CreateVertexShader(CompileShader(BlitShaderSource, "VSBlit", "vs_5_0"), null!);
+        _blitPs = _device.CreatePixelShader(CompileShader(BlitShaderSource, "PSBlit", "ps_5_0"), null!);
+        _blitCb = _device.CreateBuffer(
+            (uint)Marshal.SizeOf<BlitParams>(),
+            BindFlags.ConstantBuffer,
+            ResourceUsage.Default,
+            CpuAccessFlags.None,
+            ResourceOptionFlags.None,
+            0u);
+        var blendDesc = new BlendDescription { AlphaToCoverageEnable = false, IndependentBlendEnable = false };
+        blendDesc.RenderTarget[0] = new RenderTargetBlendDescription
+        {
+            BlendEnable = true,
+            SourceBlend = Blend.SourceAlpha,
+            DestinationBlend = Blend.InverseSourceAlpha,
+            BlendOperation = BlendOperation.Add,
+            SourceBlendAlpha = Blend.One,
+            DestinationBlendAlpha = Blend.InverseSourceAlpha,
+            BlendOperationAlpha = BlendOperation.Add,
+            RenderTargetWriteMask = ColorWriteEnable.All,
+        };
+        _alphaBlend = _device.CreateBlendState(blendDesc);
+
+        _initialized = true;
+        CreateSceneTargets();
+    }
+
+    private void CreateSceneTargets()
+    {
+        ReleaseSceneTargets();
+
+        _sceneW = Math.Max(2, _width);
+        _sceneH = Math.Max(2, _height);
+        _blurAW = Math.Max(2, _sceneW / 4);
+        _blurAH = Math.Max(2, _sceneH / 4);
+        _blurBW = Math.Max(2, _sceneW / 16);
+        _blurBH = Math.Max(2, _sceneH / 16);
+        _blurCW = Math.Max(2, _sceneW / 64);
+        _blurCH = Math.Max(2, _sceneH / 64);
+        _blurDW = Math.Max(2, _sceneW / 160);
+        _blurDH = Math.Max(2, _sceneH / 160);
+
+        CreateTarget(_sceneW, _sceneH, out _sceneTex, out _sceneRtv, out _sceneSrv);
+        CreateTarget(_blurAW, _blurAH, out _blurATex, out _blurARtv, out _blurASrv);
+        CreateTarget(_blurBW, _blurBH, out _blurBTex, out _blurBRtv, out _blurBSrv);
+        CreateTarget(_blurCW, _blurCH, out _blurCTex, out _blurCRtv, out _blurCSrv);
+        CreateTarget(_blurDW, _blurDH, out _blurDTex, out _blurDRtv, out _blurDSrv);
+    }
+
+    private void CreateTarget(int w, int h, out ID3D11Texture2D tex,
+                              out ID3D11RenderTargetView rtv, out ID3D11ShaderResourceView srv)
+    {
+        var desc = new Texture2DDescription
+        {
+            Width = (uint)w,
+            Height = (uint)h,
+            MipLevels = 1,
+            ArraySize = 1,
+            Format = Format.R8G8B8A8_UNorm,
+            SampleDescription = new SampleDescription(1, 0),
+            Usage = ResourceUsage.Default,
+            BindFlags = BindFlags.RenderTarget | BindFlags.ShaderResource,
+            CPUAccessFlags = CpuAccessFlags.None,
+            MiscFlags = ResourceOptionFlags.None,
+        };
+        tex = _device.CreateTexture2D(desc);
+        rtv = _device.CreateRenderTargetView(tex, null);
+        srv = _device.CreateShaderResourceView(tex, null);
+    }
+
+    private void ReleaseSceneTargets()
+    {
+        _sceneSrv?.Dispose(); _sceneRtv?.Dispose(); _sceneTex?.Dispose();
+        _blurASrv?.Dispose(); _blurARtv?.Dispose(); _blurATex?.Dispose();
+        _blurBSrv?.Dispose(); _blurBRtv?.Dispose(); _blurBTex?.Dispose();
+        _blurCSrv?.Dispose(); _blurCRtv?.Dispose(); _blurCTex?.Dispose();
+        _blurDSrv?.Dispose(); _blurDRtv?.Dispose(); _blurDTex?.Dispose();
+        _sceneSrv = _blurASrv = _blurBSrv = _blurCSrv = _blurDSrv = null;
+        _sceneRtv = _blurARtv = _blurBRtv = _blurCRtv = _blurDRtv = null;
+        _sceneTex = _blurATex = _blurBTex = _blurCTex = _blurDTex = null;
+    }
+
+    public void Resize(int pixelWidth, int pixelHeight)
+    {
+        if (!_initialized) return;
+        pixelWidth = Math.Max(1, pixelWidth);
+        pixelHeight = Math.Max(1, pixelHeight);
+        if (pixelWidth == _width && pixelHeight == _height) return;
+
+        _context.OMSetRenderTargets((ID3D11RenderTargetView?)null!, null!);
+        _rtv.Dispose();
+        _swapChain.ResizeBuffers(2u, (uint)pixelWidth, (uint)pixelHeight, Format.B8G8R8A8_UNorm, SwapChainFlags.None);
+        using (var backBuffer = _swapChain.GetBuffer<ID3D11Texture2D>(0))
+            _rtv = _device.CreateRenderTargetView(backBuffer, null);
+
+        _width = pixelWidth;
+        _height = pixelHeight;
+        ClampPan();
+        CreateSceneTargets();
+    }
+
+    public void Upload(VideoFrame frame)
+    {
+        if (!_initialized) return;
+
+        _layout = frame.Layout;
+        _depth = frame.Depth;
+        _hasAlpha = frame.HasAlpha;
+        _videoW = frame.Width;
+        _videoH = frame.Height;
+        if (frame.ColorSpace != 0) _colorSpace = frame.ColorSpace;
+        if (frame.ColorRange != 0) _colorRange = frame.ColorRange;
+
+        int planes = frame.Layout is 1 or 4 ? 1 : frame.Planes.Length;
+        bool wide = frame.Depth > 8;
+
+        for (int p = 0; p < planes; p++)
+        {
+            Format format;
+            int slot;
+
+            if (frame.Layout == 1)
+            {
+                format = Format.R8G8B8A8_UNorm;
+                slot = 4;
+            }
+            else if (frame.Layout == 4)
+            {
+                // packed premultiplied BGRA8 (WIC photos); hardware swizzles to RGBA on sample
+                format = Format.B8G8R8A8_UNorm;
+                slot = 4;
+            }
+            else if (frame.Layout == 3)
+            {
+                // semi-planar: plane 0 = luma, plane 1 = interleaved chroma
+                format = p == 1
+                    ? (wide ? Format.R16G16_UNorm : Format.R8G8_UNorm)
+                    : (wide ? Format.R16_UNorm : Format.R8_UNorm);
+                slot = p == 1 ? 5 : 0;
+            }
+            else
+            {
+                format = wide ? Format.R16_UNorm : Format.R8_UNorm;
+                slot = p;
+            }
+
+            var tex = EnsureTexture(slot, frame.PlaneWidth[p], frame.PlaneHeight[p], format);
+            _context.UpdateSubresource<byte>(
+                new ReadOnlySpan<byte>(frame.Planes[p]), tex, 0u, (uint)frame.RowPitch[p], 0u, null);
+        }
+
+
+
+        HasFrame = true;
+    }
+
+    private ID3D11Texture2D EnsureTexture(int slot, int w, int h, Format format)
+    {
+        if (_textures[slot] != null && _texW[slot] == w && _texH[slot] == h && _texFormat[slot] == format)
+            return _textures[slot]!;
+
+        _srvs[slot]?.Dispose();
+        _textures[slot]?.Dispose();
+
+        var desc = new Texture2DDescription
+        {
+            Width = (uint)w,
+            Height = (uint)h,
+            MipLevels = 1,
+            ArraySize = 1,
+            Format = format,
+            SampleDescription = new SampleDescription(1, 0),
+            Usage = ResourceUsage.Default,
+            BindFlags = BindFlags.ShaderResource,
+            CPUAccessFlags = CpuAccessFlags.None,
+            MiscFlags = ResourceOptionFlags.None,
+        };
+
+        var tex = _device.CreateTexture2D(desc);
+        _textures[slot] = tex;
+        _srvs[slot] = _device.CreateShaderResourceView(tex, null);
+        _texW[slot] = w;
+        _texH[slot] = h;
+        _texFormat[slot] = format;
+        return tex;
+    }
+
+    public void Render()
+    {
+        if (!_initialized || _sceneRtv is null) return;
+
+        bool transparentAlpha = HasFrame && _hasAlpha && !_checkerboard;
+        bool hasVideo = HasFrame && _videoW > 0 && _videoH > 0;
+
+        // 1) video goes into an offscreen scene texture
+        _context.OMSetRenderTargets(_sceneRtv, null!);
+        _context.OMSetBlendState(null);
+        _context.ClearRenderTargetView(
+            _sceneRtv,
+            transparentAlpha ? new Color4(0f, 0f, 0f, 0f) : new Color4(0.035f, 0.035f, 0.042f, 1f));
+
+        if (hasVideo)
+        {
+            ClampPan();
+            DrawVideoPass(_width, _height, _zoom, _panX, _panY, _checkerboard, forceOpaqueBlack: false);
+        }
+
+        // 2) two-level downsample: soft, cheap blur source (preserves premultiplied alpha)
+        Blit(_sceneSrv!, _blurARtv, 0, 0, _blurAW, _blurAH, 1f / _blurAW, 1f / _blurAH);
+        Blit(_blurASrv!, _blurBRtv, 0, 0, _blurBW, _blurBH, 1f / _blurBW, 1f / _blurBH);
+        Blit(_blurBSrv!, _blurCRtv, 0, 0, _blurCW, _blurCH, 1f / _blurCW, 1f / _blurCH);
+        Blit(_blurCSrv!, _blurDRtv, 0, 0, _blurDW, _blurDH, 1f / _blurDW, 1f / _blurDH);
+
+        // 3) present the sharp scene (direct overwrite to preserve premultiplied alpha 0..1)
+        _context.OMSetRenderTargets(_rtv, null!);
+        _context.OMSetBlendState(null);
+        Blit(_sceneSrv!, null, 0, 0, _width, _height, 1f / _width, 1f / _height);
+
+        // 4) frosted strips behind the top/bottom chrome (alpha-graded, no hard edge)
+        if (_blurTopPx > 0)
+            Blit(_blurCSrv!, null, 0, 0, _width, _blurTopPx, 1f / _width, 1f / _height, useAlphaBlend: true);
+
+        if (_blurBottomPx > 0 && _blurBottomOpacity > 0.001f)
+        {
+            int top = _height - _blurBottomPx;
+            int fadeEnd = top + (int)(_blurBottomPx * 0.72f);
+            Blit(_blurDSrv!, null, 0, top, _width, _blurBottomPx,
+                 1f / _width, 1f / _height, top, fadeEnd, _blurBottomOpacity, useAlphaBlend: true);
+        }
+
+        // 5) rounded-rect frosted glass regions (floating capsule, side drawer)
+        BlitGlassRegion(_glassPrimary);
+        BlitGlassRegion(_glassSecondary);
+
+        // 6) zero-copy clean projector outputs (submit without waiting on extra vsync)
+        RenderProjectors(hasVideo);
+
+        _swapChain.Present(1u, PresentFlags.None);
+    }
+
+    private void DrawVideoPass(int targetW, int targetH, float zoom, float panX, float panY,
+                               bool checkerboard, bool forceOpaqueBlack)
+    {
+        double videoW = _rotation is 1 or 3 ? _videoH : _videoW;
+        double videoH = _rotation is 1 or 3 ? _videoW : _videoH;
+
+        double scale = Math.Min(targetW / videoW, targetH / videoH);
+        double dw = Math.Max(1.0, videoW * scale * zoom);
+        double dh = Math.Max(1.0, videoH * scale * zoom);
+        double dx = (targetW - dw) * 0.5 + panX;
+        double dy = (targetH - dh) * 0.5 + panY;
+
+        // Keep viewport within render-target bounds; zoom/pan transform happens in PSMain UV space
+        // so arbitrarily high zoom on 4K/8K media never hits D3D11's 32767 viewport limit.
+        _context.RSSetViewport(new Viewport(0f, 0f, targetW, targetH));
+        _context.IASetPrimitiveTopology(PrimitiveTopology.TriangleList);
+        _context.VSSetShader(_vs);
+        _context.PSSetShader(_ps);
+        _context.VSSetConstantBuffer(0u, _cb);
+        _context.PSSetConstantBuffer(0u, _cb);
+        _context.PSSetSampler(0u, _sampler);
+
+        for (uint p = 0; p < MaxPlanes; p++)
+        {
+            var srv = _srvs[p];
+            if (srv is not null) _context.PSSetShaderResource(p, srv);
+        }
+        if (_lutSrv is not null) _context.PSSetShaderResource(6u, _lutSrv);
+
+        UpdateConstants((float)dx, (float)dy, (float)(1.0 / dw), (float)(1.0 / dh), checkerboard, forceOpaqueBlack);
+        _context.Draw(3u, 0u);
+    }
+
+    private void RenderProjectors(bool hasVideo)
+    {
+        if (_projectors.Count == 0) return;
+
+        var black = new Color4(0f, 0f, 0f, 1f);
+        for (int i = 0; i < _projectors.Count; i++)
+        {
+            var proj = _projectors[i];
+            _context.OMSetRenderTargets(proj.Rtv, null!);
+            _context.OMSetBlendState(null);
+            _context.ClearRenderTargetView(proj.Rtv, black);
+
+            if (hasVideo)
+                DrawVideoPass(proj.Width, proj.Height, 1f, 0f, 0f, checkerboard: false, forceOpaqueBlack: true);
+
+            try
+            {
+                var hr = proj.SwapChain.Present(0u, PresentFlags.None);
+                if (hr.Code == DxgiStatusOccluded)
+                    continue;
+            }
+            catch (SharpGenException ex) when (ex.HResult == DxgiStatusOccluded)
+            {
+                // Window is occluded; ignore cleanly.
+            }
+        }
+
+        _context.OMSetRenderTargets((ID3D11RenderTargetView?)null!, null!);
+    }
+
+    private void Blit(ID3D11ShaderResourceView src, ID3D11RenderTargetView? rtv,
+                      int x, int y, int w, int h, float invW, float invH,
+                      float fadeStart = 0f, float fadeEnd = 0f, float opacity = 1f,
+                      bool useAlphaBlend = false)
+    {
+        var p = new BlitParams
+        {
+            InvSize = new Vector2(invW, invH),
+            Grad = new Vector4(fadeStart, fadeEnd, fadeEnd > fadeStart ? 1f : 0f, Math.Clamp(opacity, 0f, 1f)),
+            RectParams = new Vector4(0f, 1f, 0f, useAlphaBlend && fadeEnd <= fadeStart ? 1f : 0f),
+        };
+        DrawBlit(src, rtv, x, y, w, h, ref p, useAlphaBlend);
+    }
+
+    private void BlitGlassRegion(GlassRegion region)
+    {
+        if (!(region.Width > 0f) || !(region.Height > 0f) || !(region.Opacity > 0.001f))
+            return;
+
+        int vx = Math.Max(0, (int)MathF.Floor(region.X) - 1);
+        int vy = Math.Max(0, (int)MathF.Floor(region.Y) - 1);
+        int vr = Math.Min(_width, (int)MathF.Ceiling(region.X + region.Width) + 1);
+        int vb = Math.Min(_height, (int)MathF.Ceiling(region.Y + region.Height) + 1);
+        int vw = vr - vx;
+        int vh = vb - vy;
+        if (vw <= 0 || vh <= 0)
+            return;
+
+        var p = new BlitParams
+        {
+            InvSize = new Vector2(1f / _width, 1f / _height),
+            RectOrigin = new Vector4(region.X, region.Y, region.Width, region.Height),
+            RectParams = new Vector4(MathF.Max(0f, region.CornerRadius), Math.Clamp(region.Opacity, 0f, 1f), 1f, 0f),
+        };
+        DrawBlit(_blurCSrv!, null, vx, vy, vw, vh, ref p, useAlphaBlend: true);
+    }
+
+    private void DrawBlit(ID3D11ShaderResourceView src, ID3D11RenderTargetView? rtv,
+                          int x, int y, int w, int h, ref BlitParams p, bool useAlphaBlend)
+    {
+        if (rtv is not null) _context.OMSetRenderTargets(rtv, null!);
+        _context.RSSetViewport(new Viewport(x, y, w, h));
+        _context.IASetPrimitiveTopology(PrimitiveTopology.TriangleList);
+        _context.VSSetShader(_blitVs);
+        _context.PSSetShader(_blitPs);
+        _context.PSSetShaderResource(0, src);
+        _context.PSSetSampler(0, _sampler);
+        _context.OMSetBlendState(useAlphaBlend ? _alphaBlend : null);
+        _context.VSSetConstantBuffer(0, _blitCb);
+        _context.PSSetConstantBuffer(0, _blitCb);
+        _context.UpdateSubresource(MemoryMarshal.CreateReadOnlySpan(ref p, 1), _blitCb!, 0u, 0u, 0u, null);
+        _context.Draw(3u, 0u);
+    }
+
+    [StructLayout(LayoutKind.Sequential)]
+    private struct BlitParams
+    {
+        public Vector2 InvSize;
+        public Vector2 Pad;
+        public Vector4 Grad;       // xy: fade start/end (target pixels), z: enabled, w: opacity
+        public Vector4 RectOrigin; // xy: origin (target pixels), zw: size (target pixels)
+        public Vector4 RectParams; // x: corner radius (px), y: opacity, z: rounded mode, w: unpremultiply for blend
+    }
+
+    private const string BlitShaderSource = """
+        cbuffer Blit : register(b0)
+        {
+            float2 InvSize;
+            float2 Pad;
+            float4 Grad;       // xy: fade start/end (target pixels), z: enabled, w: opacity
+            float4 RectOrigin; // xy: origin (target pixels), zw: size (target pixels)
+            float4 RectParams; // x: corner radius (px), y: opacity, z: rounded mode, w: unpremultiply for blend
+        };
+
+        Texture2D<float4> Src : register(t0);
+        SamplerState Smp : register(s0);
+
+        struct VSOut { float4 pos : SV_Position; };
+
+        VSOut VSBlit(uint id : SV_VertexID)
+        {
+            float2 uv = float2((id << 1) & 2, id & 2);
+            VSOut o;
+            o.pos = float4(uv.x * 2.0 - 1.0, 1.0 - uv.y * 2.0, 0.0, 1.0);
+            return o;
+        }
+
+        float4 PSBlit(VSOut i) : SV_Target
+        {
+            float4 c = Src.Sample(Smp, i.pos.xy * InvSize);
+            if (RectParams.z > 0.5)
+            {
+                float2 halfSize = RectOrigin.zw * 0.5;
+                float2 center = RectOrigin.xy + halfSize;
+                float radius = clamp(RectParams.x, 0.0, min(halfSize.x, halfSize.y));
+                float2 q = abs(i.pos.xy - center) - halfSize + radius;
+                float dist = length(max(q, 0.0)) + min(max(q.x, q.y), 0.0) - radius;
+                float mask = (1.0 - smoothstep(-0.75, 0.75, dist)) * RectParams.y;
+                float3 rgb = (c.a > 0.0001) ? saturate(c.rgb / c.a) : float3(0.0, 0.0, 0.0);
+
+                // Subtle vibrancy and luminance lift for crisp frosted glass
+                float luma = dot(rgb, float3(0.2126, 0.7152, 0.0722));
+                rgb = lerp(luma.xxx, rgb, 1.18);
+                rgb = saturate(rgb * 1.04 + 0.015);
+                return float4(rgb, mask * c.a);
+            }
+            if (Grad.z > 0.5)
+            {
+                float t = saturate((i.pos.y - Grad.x) / max(1.0, Grad.y - Grad.x));
+                float mask = t * t * (3.0 - 2.0 * t) * Grad.w;
+                float3 rgb = (c.a > 0.0001) ? saturate(c.rgb / c.a) : float3(0.0, 0.0, 0.0);
+                return float4(rgb, mask * c.a);
+            }
+            if (RectParams.w > 0.5)
+            {
+                float3 rgb = (c.a > 0.0001) ? saturate(c.rgb / c.a) : float3(0.0, 0.0, 0.0);
+                return float4(rgb, c.a * Grad.w);
+            }
+            return c;
+        }
+        """;
+
+    private void UpdateConstants(float destX, float destY, float invDestW, float invDestH,
+                                 bool checkerboard, bool forceOpaqueBlack)
+    {
+        float kr, kb;
+        switch (_colorSpace)
+        {
+            case 9:  // BT2020_NCL
+            case 10: // BT2020_CL
+                kr = 0.2627f; kb = 0.0593f; break;
+            case 1:  // BT709
+                kr = 0.2126f; kb = 0.0722f; break;
+            case 4:  // FCC
+            case 5:  // BT470BG
+            case 6:  // SMPTE170M
+                kr = 0.299f; kb = 0.114f; break;
+            default:
+                if (_videoH >= 720) { kr = 0.2126f; kb = 0.0722f; }
+                else { kr = 0.299f; kb = 0.114f; }
+                break;
+        }
+        float kg = 1f - kr - kb;
+
+        float rv = 2f * (1f - kr);
+        float bu = 2f * (1f - kb);
+        float gu = -(2f * kb * (1f - kb) / kg);
+        float gv = -(2f * kr * (1f - kr) / kg);
+
+        bool limited = _colorRange != 2; // 2 = JPEG/full
+        float bitFactor = _depth > 8 ? 65535f / ((1 << Math.Min(_depth, 16)) - 1) : 1f;
+        bool lutOn = _lutSrv is not null && _lutSize > 1;
+        float lutScale = lutOn ? (_lutSize - 1) / (float)_lutSize : 0f;
+        float lutBias = lutOn ? 0.5f / _lutSize : 0f;
+        float dx = _lutDomainMax.X - _lutDomainMin.X;
+        float dy = _lutDomainMax.Y - _lutDomainMin.Y;
+        float dz = _lutDomainMax.Z - _lutDomainMin.Z;
+
+        var p = new ShaderParams
+        {
+            RowR = new Vector4(1f, 0f, rv, 0f),
+            RowG = new Vector4(1f, gu, gv, 0f),
+            RowB = new Vector4(1f, bu, 0f, 0f),
+            Flags = new Vector4(_layout, limited ? 1f : 0f, bitFactor, _hasAlpha ? 1f : 0f),
+            Extra = new Vector4(_rotation, checkerboard ? 1f : 0f, forceOpaqueBlack ? 1f : 0f, 0f),
+            ViewRect = new Vector4(destX, destY, invDestW, invDestH),
+            LutParams = new Vector4(lutOn ? 1f : 0f, lutScale, lutBias, 0f),
+            LutDomainMin = new Vector4(_lutDomainMin, 0f),
+            LutDomainScale = new Vector4(
+                dx > 1e-6f ? 1f / dx : 0f,
+                dy > 1e-6f ? 1f / dy : 0f,
+                dz > 1e-6f ? 1f / dz : 0f,
+                0f),
+        };
+
+        _context.UpdateSubresource(
+            MemoryMarshal.CreateReadOnlySpan(ref p, 1), _cb, 0u, 0u, 0u, null);
+    }
+
+    private static byte[] CompileShader(string source, string entry, string profile)
+    {
+        var bytes = Encoding.UTF8.GetBytes(source);
+        int hr = D3DCompile(bytes, (nuint)bytes.Length, "proplayer.hlsl", IntPtr.Zero, IntPtr.Zero,
+            entry, profile, 0, 0, out IntPtr code, out IntPtr errors);
+
+        if (hr < 0)
+        {
+            string msg = "shader compile failed";
+            if (errors != IntPtr.Zero)
+            {
+                msg = Marshal.PtrToStringAnsi(errors) ?? msg;
+                Marshal.Release(errors);
+            }
+            if (code != IntPtr.Zero) Marshal.Release(code);
+            throw new InvalidOperationException(msg);
+        }
+
+        byte[] result = ReadBlob(code);
+        Marshal.Release(code);
+        if (errors != IntPtr.Zero) Marshal.Release(errors);
+        return result;
+    }
+
+    private static unsafe byte[] ReadBlob(IntPtr blob)
+    {
+        void** vtbl = *(void***)blob;
+        var getPtr = (delegate* unmanaged[Stdcall]<IntPtr, IntPtr>)vtbl[3];
+        var getSize = (delegate* unmanaged[Stdcall]<IntPtr, nuint>)vtbl[4];
+        IntPtr ptr = getPtr(blob);
+        nuint size = getSize(blob);
+        var result = new byte[(int)size];
+        Marshal.Copy(ptr, result, 0, (int)size);
+        return result;
+    }
+
+    [DllImport("d3dcompiler_47.dll", CharSet = CharSet.Ansi, ExactSpelling = true)]
+    private static extern int D3DCompile(
+        byte[] srcData, nuint srcDataSize, string sourceName,
+        IntPtr defines, IntPtr include, string entryPoint, string target,
+        uint flags1, uint flags2, out IntPtr code, out IntPtr errorMsgs);
+
+    [StructLayout(LayoutKind.Sequential)]
+    private struct ShaderParams
+    {
+        public Vector4 RowR;
+        public Vector4 RowG;
+        public Vector4 RowB;
+        public Vector4 Flags;
+        public Vector4 Extra;
+        public Vector4 ViewRect;       // xy: dest origin (px), zw: inv dest size (1/dw, 1/dh)
+        public Vector4 LutParams;      // x: enabled (0/1), y: (size-1)/size, z: 0.5/size, w: 0
+        public Vector4 LutDomainMin;   // xyz: domain min, w: 0
+        public Vector4 LutDomainScale; // xyz: 1/(domainMax - domainMin), w: 0
+    }
+
+    public void Dispose()
+    {
+        if (_initialized)
+            _context?.OMSetRenderTargets((ID3D11RenderTargetView?)null!, null!);
+        foreach (var proj in _projectors) proj.Dispose();
+        _projectors.Clear();
+        _lutSrv?.Dispose();
+        _lutTex?.Dispose();
+        _lutSrv = null;
+        _lutTex = null;
+        _lutSize = 0;
+        foreach (var s in _srvs) s?.Dispose();
+        foreach (var t in _textures) t?.Dispose();
+        ReleaseSceneTargets();
+        _blitCb?.Dispose();
+        _alphaBlend?.Dispose();
+        _blitPs?.Dispose();
+        _blitVs?.Dispose();
+        _rtv?.Dispose();
+        _swapChain?.Dispose();
+        _sampler?.Dispose();
+        _cb?.Dispose();
+        _ps?.Dispose();
+        _vs?.Dispose();
+        _context?.Dispose();
+        _device?.Dispose();
+        _initialized = false;
+    }
+
+    private const string ShaderSource = """
+        cbuffer Params : register(b0)
+        {
+            float4 RowR;
+            float4 RowG;
+            float4 RowB;
+            float4 Flags;          // x layout, y limited, z bit factor, w has alpha
+            float4 Extra;          // x rotation, y checker, z force opaque black (projectors)
+            float4 ViewRect;       // xy dest origin (px), zw inv dest size (1/dw, 1/dh)
+            float4 LutParams;      // x enabled, y (size-1)/size, z 0.5/size, w unused
+            float4 LutDomainMin;   // xyz domain min, w unused
+            float4 LutDomainScale; // xyz 1/(domainMax - domainMin), w unused
+        };
+
+        Texture2D<float>  texY    : register(t0);
+        Texture2D<float>  texU    : register(t1);
+        Texture2D<float>  texV    : register(t2);
+        Texture2D<float>  texA    : register(t3);
+        Texture2D<float4> texRGBA : register(t4);
+        Texture2D<float4> texUV   : register(t5);
+        Texture3D<float4> texLut  : register(t6);
+        SamplerState      samp    : register(s0);
+
+        struct VSOut { float4 pos : SV_Position; float2 uv : TEXCOORD0; };
+
+        VSOut VSMain(uint id : SV_VertexID)
+        {
+            float2 uv = float2((id << 1) & 2, id & 2);
+            VSOut o;
+            o.pos = float4(uv.x * 2.0 - 1.0, 1.0 - uv.y * 2.0, 0.0, 1.0);
+            o.uv = uv;
+            return o;
+        }
+
+        float3 checker(float2 p)
+        {
+            float2 q = floor(p / 24.0);
+            float c = (fmod(q.x + q.y, 2.0) < 0.5) ? 0.085 : 0.125;
+            return c.xxx;
+        }
+
+        float4 PSMain(VSOut i) : SV_Target
+        {
+            float2 uv = (i.pos.xy - ViewRect.xy) * ViewRect.zw;
+            if (uv.x < 0.0 || uv.x > 1.0 || uv.y < 0.0 || uv.y > 1.0)
+                discard;
+
+            int rot = (int)Extra.x;
+            if (rot == 1)      uv = float2(uv.y, 1.0 - uv.x);
+            else if (rot == 2) uv = float2(1.0 - uv.x, 1.0 - uv.y);
+            else if (rot == 3) uv = float2(1.0 - uv.y, uv.x);
+
+            int layout = (int)Flags.x;
+            float3 rgb;
+            float a = 1.0;
+            bool isPremul = false;
+
+            if (layout == 0)
+            {
+                float y = texY.SampleLevel(samp, uv, 0.0).r * Flags.z;
+                float u = texU.SampleLevel(samp, uv, 0.0).r * Flags.z;
+                float v = texV.SampleLevel(samp, uv, 0.0).r * Flags.z;
+                if (Flags.y > 0.5)
+                {
+                    y = (y - 16.0 / 255.0) * (255.0 / 219.0);
+                    u = (u - 128.0 / 255.0) * (255.0 / 224.0);
+                    v = (v - 128.0 / 255.0) * (255.0 / 224.0);
+                }
+                else
+                {
+                    u -= 0.5;
+                    v -= 0.5;
+                }
+                float3 yuv = float3(y, u, v);
+                rgb = float3(dot(RowR.xyz, yuv), dot(RowG.xyz, yuv), dot(RowB.xyz, yuv));
+                rgb = saturate(rgb);
+                if (Flags.w > 0.5) a = saturate(texA.SampleLevel(samp, uv, 0.0).r * Flags.z);
+            }
+            else if (layout == 3)
+            {
+                float y = texY.SampleLevel(samp, uv, 0.0).r * Flags.z;
+                float2 c = texUV.SampleLevel(samp, uv, 0.0).rg * Flags.z;
+                float u = c.x;
+                float v = c.y;
+                if (Flags.y > 0.5)
+                {
+                    y = (y - 16.0 / 255.0) * (255.0 / 219.0);
+                    u = (u - 128.0 / 255.0) * (255.0 / 224.0);
+                    v = (v - 128.0 / 255.0) * (255.0 / 224.0);
+                }
+                else
+                {
+                    u -= 0.5;
+                    v -= 0.5;
+                }
+                float3 yuv = float3(y, u, v);
+                rgb = float3(dot(RowR.xyz, yuv), dot(RowG.xyz, yuv), dot(RowB.xyz, yuv));
+                rgb = saturate(rgb);
+            }
+            else if (layout == 1 || layout == 4)
+            {
+                float4 c = texRGBA.SampleLevel(samp, uv, 0.0);
+                rgb = c.rgb;
+                a = c.a;
+                isPremul = (layout == 4);
+            }
+            else
+            {
+                float g = texY.SampleLevel(samp, uv, 0.0).r * Flags.z;
+                rgb = g.xxx;
+            }
+
+            if (LutParams.x > 0.5)
+            {
+                float3 lutRgb = isPremul ? ((a > 0.0001) ? (rgb / a) : float3(0.0, 0.0, 0.0)) : rgb;
+                float3 norm = saturate((lutRgb - LutDomainMin.xyz) * LutDomainScale.xyz);
+                float3 uvw = norm * LutParams.y + LutParams.z;
+                rgb = texLut.SampleLevel(samp, uvw, 0.0).rgb;
+                if (isPremul)
+                    rgb *= a;
+            }
+
+            float3 premulRgb = isPremul ? rgb : rgb * a;
+
+            if (Extra.z > 0.5)
+            {
+                // Projector output: composite onto opaque black so secondary screens stay solid.
+                return float4(premulRgb, 1.0);
+            }
+
+            if (Flags.w > 0.5 && Extra.y < 0.5)
+            {
+                // Transparent alpha mode: emit premultiplied RGBA so the window glass shows through.
+                return float4(premulRgb, a);
+            }
+
+            if (Extra.y > 0.5)
+                return float4(premulRgb + checker(i.pos.xy) * (1.0 - a), 1.0);
+
+            return float4(premulRgb + float3(0.012, 0.012, 0.016) * (1.0 - a), 1.0);
+        }
+        """;
+}

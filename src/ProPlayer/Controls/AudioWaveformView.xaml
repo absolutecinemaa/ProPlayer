@@ -1,0 +1,51 @@
+<UserControl
+    x:Class="ProPlayer.Controls.AudioWaveformView"
+    xmlns="http://schemas.microsoft.com/winfx/2006/xaml/presentation"
+    xmlns:x="http://schemas.microsoft.com/winfx/2006/xaml"
+    HorizontalAlignment="Stretch"
+    VerticalAlignment="Stretch">
+
+    <Grid x:Name="RootGrid"
+          Background="Transparent"
+          HorizontalAlignment="Stretch"
+          VerticalAlignment="Stretch"
+          Loaded="OnRootLoaded"
+          Unloaded="OnRootUnloaded"
+          SizeChanged="OnRootSizeChanged"
+          PointerEntered="OnRootPointerEntered"
+          PointerExited="OnRootPointerExited"
+          PointerPressed="OnRootPointerPressed"
+          PointerMoved="OnRootPointerMoved"
+          PointerReleased="OnRootPointerReleased"
+          PointerCaptureLost="OnRootPointerCaptureLost">
+
+        <Image x:Name="WaveImage"
+               Stretch="Fill"
+               HorizontalAlignment="Stretch"
+               VerticalAlignment="Stretch"
+               IsHitTestVisible="False" />
+
+        <Border x:Name="PlayheadGlow"
+                Width="10"
+                HorizontalAlignment="Center"
+                VerticalAlignment="Stretch"
+                Opacity="0.20"
+                IsHitTestVisible="False">
+            <Border.Background>
+                <LinearGradientBrush StartPoint="0,0.5" EndPoint="1,0.5">
+                    <GradientStop Color="#00FFFFFF" Offset="0" />
+                    <GradientStop Color="#FFFFFFFF" Offset="0.5" />
+                    <GradientStop Color="#00FFFFFF" Offset="1" />
+                </LinearGradientBrush>
+            </Border.Background>
+        </Border>
+
+        <Border x:Name="PlayheadLine"
+                Width="2"
+                CornerRadius="1"
+                Background="#F5F7FA"
+                HorizontalAlignment="Center"
+                VerticalAlignment="Stretch"
+                IsHitTestVisible="False" />
+    </Grid>
+</UserControl>

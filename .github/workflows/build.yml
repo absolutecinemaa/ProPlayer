@@ -1,0 +1,78 @@
+name: Build
+
+on:
+  push:
+    branches: [main, master]
+  pull_request:
+    branches: [main, master]
+
+jobs:
+  build-windows-x64:
+    runs-on: windows-latest
+
+    steps:
+      - name: Checkout repository
+        uses: actions/checkout@v4
+
+      - name: Setup .NET 8 SDK
+        uses: actions/setup-dotnet@v4
+        with:
+          dotnet-version: '8.0.x'
+
+      - name: Download FFmpeg 9 shared dev build
+        shell: pwsh
+        run: |
+          $ErrorActionPreference = 'Stop'
+          $url = 'https://github.com/BtbN/FFmpeg-Builds/releases/download/latest/ffmpeg-master-latest-win64-gpl-shared.zip'
+          $zip = 'third_party/ffmpeg-shared.zip'
+          $tmp = 'third_party/ffmpeg-extract'
+          New-Item -ItemType Directory -Path 'third_party' -Force | Out-Null
+          Invoke-WebRequest -Uri $url -OutFile $zip
+          Expand-Archive -Path $zip -DestinationPath $tmp -Force
+          $inner = Get-ChildItem -Path $tmp -Directory | Select-Object -First 1
+          if (Test-Path 'third_party/ffmpeg') { Remove-Item 'third_party/ffmpeg' -Recurse -Force }
+          Move-Item -Path $inner.FullName -Destination 'third_party/ffmpeg'
+          Remove-Item -Path $tmp, $zip -Recurse -Force
+
+      - name: Configure and build ffshim.dll
+        shell: pwsh
+        run: |
+          $ErrorActionPreference = 'Stop'
+          cmake -S . -B build/native -G "Visual Studio 17 2022" -A x64
+          cmake --build build/native --config Release
+
+      - name: Build ProPlayerThumb.dll (if present)
+        shell: pwsh
+        run: |
+          $ErrorActionPreference = 'Stop'
+          $candidates = @('third_party/ProPlayerThumb', 'src/ProPlayerThumb')
+          foreach ($dir in $candidates) {
+            if (Test-Path (Join-Path $dir 'CMakeLists.txt')) {
+              Write-Host "Building ProPlayerThumb from $dir..."
+              cmake -S $dir -B build/thumb -G "Visual Studio 17 2022" -A x64
+              cmake --build build/thumb --config Release
+              break
+            }
+          }
+
+      - name: Stage native DLLs
+        shell: pwsh
+        run: |
+          $ErrorActionPreference = 'Stop'
+          $natives = 'src/ProPlayer/natives'
+          New-Item -ItemType Directory -Path $natives -Force | Out-Null
+          Copy-Item 'build/native/third_party/ffshim/Release/ffshim.dll' $natives -Force
+          Copy-Item 'third_party/ffmpeg/bin/av*.dll' $natives -Force
+          Copy-Item 'third_party/ffmpeg/bin/sw*.dll' $natives -Force
+          if (Test-Path 'build/thumb') {
+            $thumbDll = Get-ChildItem -Path 'build/thumb' -Filter 'ProPlayerThumb.dll' -Recurse | Select-Object -First 1
+            if ($thumbDll) {
+              Copy-Item $thumbDll.FullName $natives -Force
+            }
+          }
+
+      - name: Build ProPlayer (.NET 8 Release x64)
+        shell: pwsh
+        run: |
+          $ErrorActionPreference = 'Stop'
+          dotnet build src/ProPlayer/ProPlayer.csproj -c Release -p:Platform=x64 -nologo

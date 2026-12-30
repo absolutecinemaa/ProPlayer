@@ -1,0 +1,87 @@
+<UserControl
+    x:Class="ProPlayer.Controls.VolumeIconView"
+    xmlns="http://schemas.microsoft.com/winfx/2006/xaml/presentation"
+    xmlns:x="http://schemas.microsoft.com/winfx/2006/xaml"
+    Width="22"
+    Height="22"
+    IsHitTestVisible="False">
+
+    <Viewbox Width="20" Height="20" HorizontalAlignment="Center" VerticalAlignment="Center">
+        <Canvas Width="24" Height="24">
+            <Canvas x:Name="SpeakerGroup"
+                    Width="24"
+                    Height="24"
+                    RenderTransformOrigin="0.35,0.5">
+                <Canvas.RenderTransform>
+                    <ScaleTransform x:Name="SpeakerScale" ScaleX="1" ScaleY="1" />
+                </Canvas.RenderTransform>
+                <Path Data="M 4,9.2 L 7.6,9.2 L 12.2,5.3 C 12.7,4.9 13.4,5.25 13.4,5.9 L 13.4,18.1 C 13.4,18.75 12.7,19.1 12.2,18.7 L 7.6,14.8 L 4,14.8 C 3.45,14.8 3,14.35 3,13.8 L 3,10.2 C 3,9.65 3.45,9.2 4,9.2 Z"
+                      Stroke="{StaticResource PlayerText}"
+                      StrokeThickness="1.85"
+                      StrokeStartLineCap="Round"
+                      StrokeEndLineCap="Round"
+                      StrokeLineJoin="Round" />
+            </Canvas>
+
+            <Path x:Name="Wave1"
+                  Data="M 16.2,9.3 A 3.6,3.6 0 0 1 16.2,14.7"
+                  Opacity="1"
+                  Stroke="{StaticResource PlayerText}"
+                  StrokeThickness="1.85"
+                  StrokeStartLineCap="Round"
+                  StrokeEndLineCap="Round"
+                  StrokeLineJoin="Round">
+                <Path.RenderTransform>
+                    <ScaleTransform x:Name="Wave1Scale" CenterX="13.8" CenterY="12" ScaleX="1" ScaleY="1" />
+                </Path.RenderTransform>
+            </Path>
+
+            <Path x:Name="Wave2"
+                  Data="M 18.6,7.1 A 6.8,6.8 0 0 1 18.6,16.9"
+                  Opacity="1"
+                  Stroke="{StaticResource PlayerText}"
+                  StrokeThickness="1.85"
+                  StrokeStartLineCap="Round"
+                  StrokeEndLineCap="Round"
+                  StrokeLineJoin="Round">
+                <Path.RenderTransform>
+                    <ScaleTransform x:Name="Wave2Scale" CenterX="13.9" CenterY="12" ScaleX="1" ScaleY="1" />
+                </Path.RenderTransform>
+            </Path>
+
+            <Path x:Name="Wave3"
+                  Data="M 20.9,5.0 A 10.0,10.0 0 0 1 20.9,19.0"
+                  Opacity="1"
+                  Stroke="{StaticResource PlayerText}"
+                  StrokeThickness="1.85"
+                  StrokeStartLineCap="Round"
+                  StrokeEndLineCap="Round"
+                  StrokeLineJoin="Round">
+                <Path.RenderTransform>
+                    <ScaleTransform x:Name="Wave3Scale" CenterX="13.8" CenterY="12" ScaleX="1" ScaleY="1" />
+                </Path.RenderTransform>
+            </Path>
+
+            <Canvas x:Name="MuteSlash"
+                    Width="24"
+                    Height="24"
+                    Opacity="0">
+                <Canvas.RenderTransform>
+                    <ScaleTransform x:Name="MuteSlashScale" CenterX="19" CenterY="12" ScaleX="0.5" ScaleY="0.5" />
+                </Canvas.RenderTransform>
+                <Path Data="M 16.2,9.2 L 21.8,14.8"
+                      Stroke="{StaticResource PlayerText}"
+                      StrokeThickness="1.85"
+                      StrokeStartLineCap="Round"
+                      StrokeEndLineCap="Round"
+                      StrokeLineJoin="Round" />
+                <Path Data="M 21.8,9.2 L 16.2,14.8"
+                      Stroke="{StaticResource PlayerText}"
+                      StrokeThickness="1.85"
+                      StrokeStartLineCap="Round"
+                      StrokeEndLineCap="Round"
+                      StrokeLineJoin="Round" />
+            </Canvas>
+        </Canvas>
+    </Viewbox>
+</UserControl>

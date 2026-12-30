@@ -1,0 +1,33 @@
+# Build & intermediate outputs
+build/
+dist/
+samples/
+src/**/bin/
+src/**/obj/
+tools/**/bin/
+tools/**/obj/
+
+# Staged native binaries (built from CMake / downloaded FFmpeg)
+src/ProPlayer/natives/*.dll
+src/ProPlayer/natives/*.pdb
+
+# Third-party downloaded binaries & local SDKs
+third_party/ffmpeg/
+third_party/ffmpeg-shared.zip
+tools/dotnet/
+
+# Visual Studio / Rider / VS Code local files
+.vs/
+.vscode/
+.idea/
+*.user
+*.suo
+*.userosscache
+*.sln.docstates
+
+# Runtime & user artifacts
+*.proplayer.json
+*.log
+crash.log
+Thumbs.db
+.DS_Store
