@@ -729,7 +729,7 @@
                                 <Button x:Name="StepBackButton"
                                         Style="{StaticResource GlassIconButtonStyle}"
                                         Click="OnStepBackClick"
-                                        ToolTipService.ToolTip="Предыдущий файл (удержание — перемотка назад)">
+                                        ToolTipService.ToolTip="Предыдущий файл (удержание — −10 с)">
                                     <Viewbox Width="18" Height="18" HorizontalAlignment="Center" VerticalAlignment="Center">
                                         <Canvas Width="24" Height="24">
                                             <Path Data="M 6,6.5 L 6,17.5"
@@ -790,7 +790,7 @@
                                 <Button x:Name="StepForwardButton"
                                         Style="{StaticResource GlassIconButtonStyle}"
                                         Click="OnStepForwardClick"
-                                        ToolTipService.ToolTip="Следующий файл (удержание — перемотка вперёд)">
+                                        ToolTipService.ToolTip="Следующий файл (удержание — +10 с)">
                                     <Viewbox Width="18" Height="18" HorizontalAlignment="Center" VerticalAlignment="Center">
                                         <Canvas Width="24" Height="24">
                                             <Path Data="M 18,6.5 L 18,17.5"

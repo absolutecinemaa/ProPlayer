@@ -15,7 +15,9 @@ namespace ProPlayer.Rendering;
 /// Rounded-rectangle frosted glass region in render-target pixel coordinates.
 /// Regions with non-positive size or Opacity &lt;= 0.001 are skipped.
 /// </summary>
-public readonly record struct GlassRegion(float X, float Y, float Width, float Height, float CornerRadius, float Opacity);
+public readonly record struct GlassRegion(
+    float X, float Y, float Width, float Height,
+    float CornerRadius, float Opacity, float ShadowStrength = 1f);
 
 /// <summary>
 /// D3D11 presentation for the SwapChainPanel: YUV/RGBA planes in, shader does
@@ -862,6 +864,7 @@ public sealed class VideoRenderer : IDisposable
         var p = new BlitParams
         {
             InvSize = new Vector2(1f / _width, 1f / _height),
+            Grad = new Vector4(0f, 0f, 0f, Math.Clamp(region.ShadowStrength, 0f, 1.5f)),
             RectOrigin = new Vector4(rx, ry, rw, rh),
             RectParams = new Vector4(MathF.Max(0f, region.CornerRadius), Math.Clamp(region.Opacity, 0f, 1f), 1f, 0f),
         };
@@ -955,7 +958,8 @@ public sealed class VideoRenderer : IDisposable
                 float2 sq = abs(sRel) - (halfSize - 4.0) + radius;
                 float sDist = max(length(max(sq, 0.0)) + min(max(sq.x, sq.y), 0.0) - radius, 0.0);
                 float st = sDist / 24.0;
-                float shadowAlpha = exp(-st * st) * 0.22 * RectParams.y;
+                float shadowStrength = (Grad.w > 0.001) ? Grad.w : 1.0;
+                float shadowAlpha = exp(-st * st) * 0.22 * shadowStrength * RectParams.y;
 
                 // Match XAML's rounded-rect boundary 1:1 (no inset -> no dark 1px inner ring on white backgrounds)
                 float insideMask = 1.0 - smoothstep(-0.5, 0.5, dist);

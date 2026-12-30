@@ -440,6 +440,7 @@ public sealed partial class MainWindow : Window
         _thumbDebounceTimer = CreateTimer(TimeSpan.FromMilliseconds(220), OnThumbDebounceTick);
         _initialActivateTimer = CreateTimer(TimeSpan.FromMilliseconds(280), CompleteInitialActivate);
         _shuttleTimer = CreateTimer(TimeSpan.FromMilliseconds(60), OnShuttleTick);
+        _shuttleTimer.IsRepeating = true;
         _volPercentHideTimer = CreateTimer(TimeSpan.FromMilliseconds(1200), () => VolumePercentText.Opacity = 0);
 
         Root.Loaded += OnRootLoaded;
@@ -463,6 +464,7 @@ public sealed partial class MainWindow : Window
         Root.DragLeave += OnDragLeave;
         Root.Drop += OnDrop;
         Root.PreviewKeyDown += OnRootPreviewKeyDown;
+        Root.PreviewKeyUp += OnRootPreviewKeyUp;
         Root.AddHandler(UIElement.KeyDownEvent, new KeyEventHandler(OnRootKeyDown), true);
         Root.AddHandler(UIElement.KeyUpEvent, new KeyEventHandler(OnRootKeyUp), true);
 
@@ -791,6 +793,18 @@ public sealed partial class MainWindow : Window
         _hudOpacity = EvaluateEasedOpacity(now, _hudAnimStartTime, _hudAnimDurationSec, _hudAnimStart, _hudAnimTarget);
         _hudScale = EvaluateEasedOpacity(now, _hudScaleStartTime, _hudScaleDurationSec, _hudScaleStart, _hudScaleTarget);
 
+        if (_hudVisual is not null && CenterHud.Visibility == Visibility.Visible)
+        {
+            float cx = (float)(CenterHud.ActualWidth * 0.5);
+            float cy = (float)(CenterHud.ActualHeight * 0.5);
+            if (cx > 0 && cy > 0)
+                _hudVisual.CenterPoint = new Vector3(cx, cy, 0f);
+            _hudVisual.Opacity = _hudOpacity;
+            _hudVisual.Scale = new Vector3(_hudScale, _hudScale, 1f);
+            if (_hudOpacity <= 0.001f && _hudAnimTarget <= 0f)
+                CenterHud.Visibility = Visibility.Collapsed;
+        }
+
         if (_marqueeActive)
         {
             if (_marqueePauseTimer > 0)
@@ -951,7 +965,7 @@ public sealed partial class MainWindow : Window
             _renderer.SetGlassRegions(default, default);
             return;
         }
-        TitleButton.Background = _settings.SolidFillUi ? SolidFillBarBrush : TransparentBrush;
+        TitleButton.Background = _settings.SolidFillUi ? SolidFillBarBrush : FloatingBarBrush;
 
         double scaleX = VideoPanel.CompositionScaleX;
         double scaleY = VideoPanel.CompositionScaleY;
@@ -990,7 +1004,8 @@ public sealed partial class MainWindow : Window
                     (float)(TitleButton.ActualWidth * scaleX),
                     (float)(TitleButton.ActualHeight * scaleY),
                     (float)(17.0 * scaleX),
-                    _chromeOpacity);
+                    _chromeOpacity,
+                    ShadowStrength: 0.40f);
             }
             catch
             {
@@ -1012,7 +1027,7 @@ public sealed partial class MainWindow : Window
                 float x = (float)(pt.X * scaleX) + (baseW - w) * 0.5f;
                 float y = (float)(pt.Y * scaleY) + (baseH - h) * 0.5f;
                 float cr = (float)(CenterHud.CornerRadius.TopLeft * scaleX * s);
-                hudRegion = new GlassRegion(x, y, w, h, cr, _hudOpacity);
+                hudRegion = new GlassRegion(x, y, w, h, cr, _hudOpacity, ShadowStrength: 0.42f);
             }
             catch
             {
@@ -1260,8 +1275,8 @@ public sealed partial class MainWindow : Window
             ? SolidFillDrawerBrush
             : GetBrush("GlassSurfaceStrongBrush", Color.FromArgb(0xAD, 0x0C, 0x0E, 0x14));
         bool useGpuGlass = !_settings.SolidFillUi && _mediaOpen && VideoPanel.Visibility == Visibility.Visible;
-        TitleButton.Background = useGpuGlass ? TransparentBrush : SolidFillBarBrush;
-        CenterHud.Background = useGpuGlass ? TransparentBrush : SolidFillBarBrush;
+        TitleButton.Background = useGpuGlass ? FloatingBarBrush : SolidFillBarBrush;
+        CenterHud.Background = useGpuGlass ? FloatingBarBrush : SolidFillBarBrush;
         _renderer?.SetBlurEnabled(!_settings.SolidFillUi);
 
         UpdateSubtitleShift(animate: _compositionReady);
@@ -2772,9 +2787,18 @@ public sealed partial class MainWindow : Window
         _smtc.SetPlaybackState(playing, true);
         _taskbar?.SetPlaybackState(hasMedia: true, isPlaying: playing);
         AnimatePlayButtonPulse();
-        ShowChrome();
+        // Do NOT wake hidden chrome on Space / Pause / Video tap: keep the rest of the UI hidden
+        // and pin the center Pause badge while paused.
         if (withHud)
-            ShowHud(playing ? PlayGlyph : PauseGlyph);
+        {
+            ShowHud(playing ? PlayGlyph : PauseGlyph, label: null, sticky: !playing);
+        }
+        else if (playing && CenterHud.Visibility == Visibility.Visible)
+        {
+            FadeOutHud();
+        }
+        if (playing && _chromeVisible)
+            ScheduleHide();
     }
 
     private void SetPlayButtonState(bool playing)
@@ -2971,16 +2995,30 @@ public sealed partial class MainWindow : Window
         double threshold = _holdFromKeyboard ? 0.28 : 0.30;
         if (elapsed < threshold) return;
 
-        float targetSpeed;
-        if (_holdFromKeyboard)
-            targetSpeed = elapsed >= 2.2 ? 8f : (elapsed >= 1.15 ? 4f : 2f);
-        else
-            targetSpeed = elapsed >= 1.25 ? 4f : 2f;
+        // UI transport buttons (|< / >|): hold jumps ±10 seconds repeatedly without switching files.
+        if (!_holdFromKeyboard)
+        {
+            if (!_holdShuttleActive)
+            {
+                _holdShuttleActive = true;
+                _suppressNextStepClick = true;
+                _lastShuttleSeekSec = 0;
+            }
+            if (now - _lastShuttleSeekSec >= 0.35)
+            {
+                _lastShuttleSeekSec = now;
+                SeekBy(_holdDir * 10_000_000.0, withHud: true);
+            }
+            return;
+        }
+
+        // Keyboard arrows (← / →, with or without Shift): 2× -> 4× -> 8× shuttle by hold duration.
+        // If playing: play/shuttle without pausing; if paused: scrub frames without starting playback.
+        float targetSpeed = elapsed >= 2.2 ? 8f : (elapsed >= 1.15 ? 4f : 2f);
 
         if (!_holdShuttleActive)
         {
             _holdShuttleActive = true;
-            if (!_holdFromKeyboard) _suppressNextStepClick = true;
             _savedShuttleRate = _playbackRate;
             _savedShuttleWasPlaying = IsAnyPlaying;
             _lastShuttleTickSec = now;
@@ -2992,7 +3030,7 @@ public sealed partial class MainWindow : Window
         double dt = Math.Clamp(now - _lastShuttleTickSec, 0.01, 0.25);
         _lastShuttleTickSec = now;
 
-        bool useRate = _holdDir > 0 && targetSpeed <= 2.01f && _player is not null;
+        bool useRate = _savedShuttleWasPlaying && _holdDir > 0 && targetSpeed <= 2.01f && _player is not null;
         if (useRate)
         {
             if (!_shuttleUsingRate || MathF.Abs(_holdCurrentSpeed - targetSpeed) > 0.01f)
@@ -3027,7 +3065,7 @@ public sealed partial class MainWindow : Window
             _shuttleVirtualPosUs = nextUs;
 
             UpdateTimeUi(nextUs);
-            if (now - _lastShuttleSeekSec >= 0.14)
+            if (now - _lastShuttleSeekSec >= 0.13)
             {
                 _lastShuttleSeekSec = now;
                 _next = null;
@@ -3049,6 +3087,9 @@ public sealed partial class MainWindow : Window
         if (!_holdShuttleActive) return;
         _holdShuttleActive = false;
         _holdCurrentSpeed = 0f;
+
+        if (!_holdFromKeyboard)
+            return;
 
         if (_shuttleUsingRate)
         {
@@ -3098,7 +3139,7 @@ public sealed partial class MainWindow : Window
         ShowChrome();
     }
 
-    private void Step(int direction, bool withHud = false)
+    private void Step(int direction, bool withHud = false, bool pauseIfPlaying = false)
     {
         if (!HasActiveMedia) return;
 
@@ -3113,7 +3154,7 @@ public sealed partial class MainWindow : Window
 
         if (_brawPlayer is not null)
         {
-            if (_brawPlayer.IsPlaying)
+            if (pauseIfPlaying && _brawPlayer.IsPlaying)
             {
                 _brawPlayer.Pause();
                 SetPlayButtonState(playing: false);
@@ -3121,7 +3162,10 @@ public sealed partial class MainWindow : Window
                 _taskbar?.SetPlaybackState(hasMedia: true, isPlaying: false);
             }
             _next = null;
-            _brawPlayer.Step(direction);
+            if (_brawPlayer.IsPlaying)
+                _brawPlayer.Seek(Math.Max(0, _brawPlayer.PositionUs + direction * _brawPlayer.Info.FrameDurationUs));
+            else
+                _brawPlayer.Step(direction);
             UpdateTimeUi(_brawPlayer.PositionUs);
             if (withHud)
                 ShowHud(direction > 0 ? StepForwardGlyph : StepBackGlyph, Loc.T(direction > 0 ? "toast.frame_plus" : "toast.frame_minus"));
@@ -3130,12 +3174,21 @@ public sealed partial class MainWindow : Window
 
         if (_player is null) return;
 
-        if (_player.IsPlaying)
+        if (pauseIfPlaying && _player.IsPlaying)
         {
             _player.Pause();
             SetPlayButtonState(playing: false);
             _smtc.SetPlaybackState(false, true);
             _taskbar?.SetPlaybackState(hasMedia: true, isPlaying: false);
+        }
+
+        if (_player.IsPlaying)
+        {
+            double frameDur = _player.Info.FrameDurationUs > 0 ? _player.Info.FrameDurationUs : 40_000.0;
+            DoSeek(Math.Max(0, _player.PositionUs + direction * frameDur));
+            if (withHud)
+                ShowHud(direction > 0 ? StepForwardGlyph : StepBackGlyph, Loc.T(direction > 0 ? "toast.frame_plus" : "toast.frame_minus"));
+            return;
         }
 
         if (direction > 0)
@@ -5703,10 +5756,10 @@ public sealed partial class MainWindow : Window
 
     // ====================== HUD & toast ======================
 
-    private void ShowHud(string glyph, string? label = null)
+    private void ShowHud(string glyph, string? label = null, bool sticky = false)
     {
         bool useGpuGlass = !_settings.SolidFillUi && _mediaOpen && VideoPanel.Visibility == Visibility.Visible;
-        CenterHud.Background = useGpuGlass ? TransparentBrush : SolidFillBarBrush;
+        CenterHud.Background = useGpuGlass ? FloatingBarBrush : SolidFillBarBrush;
 
         HudIcon.Glyph = glyph;
         if (string.IsNullOrEmpty(label))
@@ -5727,45 +5780,36 @@ public sealed partial class MainWindow : Window
         _hudCollapseTimer.Stop();
         bool alreadyVisible = CenterHud.Visibility == Visibility.Visible && _hudOpacity > 0.15f;
         CenterHud.Visibility = Visibility.Visible;
+        CenterHud.UpdateLayout();
 
+        // Drive BOTH XAML visual and GPU glass from the exact same per-frame eased values in OnRendering
+        // so icon, text, tint, blur, and shadow stay 100% locked together with zero drift.
         double now = _animClock.Elapsed.TotalSeconds;
         _hudAnimStart = _hudOpacity;
         _hudAnimTarget = 1f;
         _hudAnimStartTime = now;
-        _hudAnimDurationSec = alreadyVisible ? 0.10 : 0.19;
+        _hudAnimDurationSec = alreadyVisible ? 0.09 : 0.16;
 
-        _hudScaleStart = alreadyVisible ? 1.045f : 0.86f;
+        _hudScaleStart = alreadyVisible ? 1.045f : 0.88f;
         _hudScaleTarget = 1f;
         _hudScaleStartTime = now;
-        _hudScaleDurationSec = alreadyVisible ? 0.18 : 0.21;
+        _hudScaleDurationSec = alreadyVisible ? 0.16 : 0.18;
 
-        if (_compositor is not null && _hudVisual is not null)
+        if (_hudVisual is not null)
         {
-            CenterHud.UpdateLayout();
+            _hudVisual.StopAnimation("Opacity");
+            _hudVisual.StopAnimation("Scale");
             float cx = (float)(CenterHud.ActualWidth * 0.5);
             float cy = (float)(CenterHud.ActualHeight * 0.5);
-            if (cx <= 0 || cy <= 0) { cx = 48f; cy = 48f; }
-            _hudVisual.CenterPoint = new Vector3(cx, cy, 0f);
-
-            AnimateScalar(_hudVisual, "Opacity", 1f, alreadyVisible ? 100 : 190);
-            var scale = _compositor.CreateVector3KeyFrameAnimation();
-            scale.Duration = TimeSpan.FromMilliseconds(alreadyVisible ? 180 : 210);
-            if (alreadyVisible)
-            {
-                // Smooth tactile pulse on rapid clicks — no harsh shrink/reset
-                scale.InsertKeyFrame(0.35f, new Vector3(1.05f, 1.05f, 1f), CreateEaseOut());
-                scale.InsertKeyFrame(1f, new Vector3(1f, 1f, 1f), CreateEaseOut());
-            }
-            else
-            {
-                scale.InsertKeyFrame(0f, new Vector3(0.86f, 0.86f, 1f));
-                scale.InsertKeyFrame(1f, new Vector3(1f, 1f, 1f), CreateEaseOut());
-            }
-            _hudVisual.StartAnimation("Scale", scale);
+            if (cx > 0 && cy > 0)
+                _hudVisual.CenterPoint = new Vector3(cx, cy, 0f);
+            _hudVisual.Opacity = _hudOpacity;
+            _hudVisual.Scale = new Vector3(_hudScaleStart, _hudScaleStart, 1f);
         }
 
         _hudHoldTimer.Stop();
-        _hudHoldTimer.Start();
+        if (!sticky)
+            _hudHoldTimer.Start();
     }
 
     private void FadeOutHud()
@@ -5775,28 +5819,15 @@ public sealed partial class MainWindow : Window
         _hudAnimStart = _hudOpacity;
         _hudAnimTarget = 0f;
         _hudAnimStartTime = now;
-        _hudAnimDurationSec = 0.28;
+        _hudAnimDurationSec = 0.26;
 
         _hudScaleStart = _hudScale;
         _hudScaleTarget = 0.94f;
         _hudScaleStartTime = now;
-        _hudScaleDurationSec = 0.28;
+        _hudScaleDurationSec = 0.26;
 
-        if (_compositor is not null && _hudVisual is not null)
-        {
-            AnimateScalar(_hudVisual, "Opacity", 0f, 280);
-            var scale = _compositor.CreateVector3KeyFrameAnimation();
-            scale.Duration = TimeSpan.FromMilliseconds(280);
-            scale.InsertKeyFrame(1f, new Vector3(0.94f, 0.94f, 1f), CreateEaseOut());
-            _hudVisual.StartAnimation("Scale", scale);
-            _hudCollapseTimer.Stop();
-            _hudCollapseTimer.Start();
-        }
-        else
-        {
-            _hudOpacity = 0f;
-            CenterHud.Visibility = Visibility.Collapsed;
-        }
+        _hudCollapseTimer.Stop();
+        _hudCollapseTimer.Start();
     }
 
     private void ShowToast(string message)
@@ -6121,7 +6152,11 @@ public sealed partial class MainWindow : Window
         e.Handled = true;
     }
 
-    private void OnRootKeyUp(object sender, KeyRoutedEventArgs e)
+    private void OnRootPreviewKeyUp(object sender, KeyRoutedEventArgs e) => HandleArrowKeyUp(e);
+
+    private void OnRootKeyUp(object sender, KeyRoutedEventArgs e) => HandleArrowKeyUp(e);
+
+    private void HandleArrowKeyUp(KeyRoutedEventArgs e)
     {
         if (!_holdFromKeyboard || _holdDir == 0) return;
         if ((e.Key == VirtualKey.Right && _holdDir == 1) || (e.Key == VirtualKey.Left && _holdDir == -1))
@@ -6137,7 +6172,7 @@ public sealed partial class MainWindow : Window
             if (!wasShuttle && HasActiveMedia && !_isPhoto)
             {
                 if (shift) SeekBy(dir * 1_000_000.0, withHud: true);
-                else Step(dir, withHud: true);
+                else Step(dir, withHud: true, pauseIfPlaying: false);
             }
             e.Handled = true;
         }
