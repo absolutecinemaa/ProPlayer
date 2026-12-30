@@ -41,11 +41,11 @@ internal sealed class FrostedAcrylicBackdrop : SystemBackdrop
 
             _controller = new DesktopAcrylicController
             {
-                Kind = build >= 22621 ? DesktopAcrylicKind.Thin : DesktopAcrylicKind.Default,
-                TintColor = Color.FromArgb(255, 12, 14, 20),
-                TintOpacity = 0.14f,
-                LuminosityOpacity = 0.40f,
-                FallbackColor = Color.FromArgb(255, 16, 18, 25),
+                Kind = build >= 22621 ? DesktopAcrylicKind.Base : DesktopAcrylicKind.Default,
+                TintColor = Color.FromArgb(255, 6, 8, 12),
+                TintOpacity = 0.42f,
+                LuminosityOpacity = 0.72f,
+                FallbackColor = Color.FromArgb(255, 10, 12, 18),
             };
 
             _controller.SetSystemBackdropConfiguration(_config);

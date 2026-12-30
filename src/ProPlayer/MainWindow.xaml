@@ -10,9 +10,9 @@
         <Border x:Name="AlphaGlassBackdrop" Visibility="Collapsed" IsHitTestVisible="False">
             <Border.Background>
                 <LinearGradientBrush StartPoint="0,0" EndPoint="1,1">
-                    <GradientStop Color="#460B0D14" Offset="0" />
-                    <GradientStop Color="#580E111A" Offset="0.5" />
-                    <GradientStop Color="#4C090B10" Offset="1" />
+                    <GradientStop Color="#7807090E" Offset="0" />
+                    <GradientStop Color="#8C0A0C12" Offset="0.5" />
+                    <GradientStop Color="#8006080D" Offset="1" />
                 </LinearGradientBrush>
             </Border.Background>
         </Border>
@@ -1305,14 +1305,14 @@
             </Grid>
         </Canvas>
 
-        <!-- Center transient HUD feedback (larger smoked glass pill matching PlayerBar) -->
+        <!-- Center transient HUD feedback (clean smoked dark badge, no GPU blur lag) -->
         <Border x:Name="CenterHud"
                 HorizontalAlignment="Center"
                 VerticalAlignment="Center"
                 MinWidth="96"
                 MinHeight="96"
                 CornerRadius="28"
-                Background="Transparent"
+                Background="#C8090B10"
                 BackgroundSizing="OuterBorderEdge"
                 BorderThickness="0"
                 Padding="26,20"

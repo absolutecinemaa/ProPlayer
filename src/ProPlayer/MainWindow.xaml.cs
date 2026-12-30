@@ -1013,27 +1013,9 @@ public sealed partial class MainWindow : Window
             }
         }
 
+        // CenterHud uses a clean smoked dark XAML badge without GPU blur so scale/fade animations
+        // stay 100% locked with zero DWM/SwapChain 1-frame phase lag.
         GlassRegion hudRegion = default;
-        if (_hudOpacity > 0.001f && CenterHud.Visibility == Visibility.Visible && CenterHud.ActualWidth > 0 && CenterHud.ActualHeight > 0)
-        {
-            try
-            {
-                var pt = CenterHud.TransformToVisual(VideoPanel).TransformPoint(new Point(0, 0));
-                float s = Math.Clamp(_hudScale, 0.7f, 1.2f);
-                float baseW = (float)(CenterHud.ActualWidth * scaleX);
-                float baseH = (float)(CenterHud.ActualHeight * scaleY);
-                float w = baseW * s;
-                float h = baseH * s;
-                float x = (float)(pt.X * scaleX) + (baseW - w) * 0.5f;
-                float y = (float)(pt.Y * scaleY) + (baseH - h) * 0.5f;
-                float cr = (float)(CenterHud.CornerRadius.TopLeft * scaleX * s);
-                hudRegion = new GlassRegion(x, y, w, h, cr, _hudOpacity, ShadowStrength: 0.42f);
-            }
-            catch
-            {
-                hudRegion = default;
-            }
-        }
 
         if (_barStyle == PlayerBarStyle.Floating)
         {
@@ -1276,7 +1258,9 @@ public sealed partial class MainWindow : Window
             : GetBrush("GlassSurfaceStrongBrush", Color.FromArgb(0xAD, 0x0C, 0x0E, 0x14));
         bool useGpuGlass = !_settings.SolidFillUi && _mediaOpen && VideoPanel.Visibility == Visibility.Visible;
         TitleButton.Background = useGpuGlass ? FloatingBarBrush : SolidFillBarBrush;
-        CenterHud.Background = useGpuGlass ? FloatingBarBrush : SolidFillBarBrush;
+        CenterHud.Background = _settings.SolidFillUi
+            ? SolidFillBarBrush
+            : new SolidColorBrush(Color.FromArgb(0xC8, 0x09, 0x0B, 0x10));
         _renderer?.SetBlurEnabled(!_settings.SolidFillUi);
 
         UpdateSubtitleShift(animate: _compositionReady);
@@ -5758,8 +5742,9 @@ public sealed partial class MainWindow : Window
 
     private void ShowHud(string glyph, string? label = null, bool sticky = false)
     {
-        bool useGpuGlass = !_settings.SolidFillUi && _mediaOpen && VideoPanel.Visibility == Visibility.Visible;
-        CenterHud.Background = useGpuGlass ? FloatingBarBrush : SolidFillBarBrush;
+        CenterHud.Background = _settings.SolidFillUi
+            ? SolidFillBarBrush
+            : new SolidColorBrush(Color.FromArgb(0xC8, 0x09, 0x0B, 0x10));
 
         HudIcon.Glyph = glyph;
         if (string.IsNullOrEmpty(label))
