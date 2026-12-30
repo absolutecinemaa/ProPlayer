@@ -454,7 +454,7 @@ public sealed partial class AudioWaveformView : UserControl
         int baseRow = (h / 2) * w;
 
         Array.Clear(_pixels, 0, _pixels.Length);
-        Span<uint> pixels32 = MemoryMarshal.Cast<byte, uint>(_pixels);
+        Span<uint> pixels32 = MemoryMarshal.Cast<byte, uint>(_pixels.AsSpan());
 
         uint[] playedLut = _playedLut;
         uint[] upcomingLut = _upcomingLut;
