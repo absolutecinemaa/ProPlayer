@@ -113,8 +113,10 @@ public sealed partial class MainWindow : Window
     private float _savedShuttleRate = 1f;
     private bool _savedShuttleWasPlaying;
     private double _lastShuttleTickSec;
+    private double _lastShuttleSeekSec;
     private double _shuttleVirtualPosUs;
     private bool _shuttleUsingRate;
+    private bool _suppressNextStepClick;
 
     private readonly Stopwatch _animClock = Stopwatch.StartNew();
 
@@ -276,6 +278,22 @@ public sealed partial class MainWindow : Window
     private double _drawerAnimStartTime;
     private const double DrawerAnimDurationSec = 0.22;
 
+    private float _hudOpacity;
+    private float _hudAnimStart;
+    private float _hudAnimTarget;
+    private double _hudAnimStartTime;
+    private double _hudAnimDurationSec = 0.19;
+    private float _hudScale = 1f;
+    private float _hudScaleStart = 1f;
+    private float _hudScaleTarget = 1f;
+    private double _hudScaleStartTime;
+    private double _hudScaleDurationSec = 0.19;
+
+    private double _lastSubUserScrollSec = -100.0;
+    private double _lastSubAutoScrollSec = -100.0;
+    private bool _subUserDraggingScroll;
+    private const double SubAutoScrollPauseAfterUserSec = 5.0;
+
     private int _toastGen;
     private int _toastCollapseGen;
     private int _hudGen;
@@ -378,6 +396,7 @@ public sealed partial class MainWindow : Window
         UpdateVolumeIcon(animate: false);
 
         var tb = AppWindow.TitleBar;
+        tb.PreferredHeightOption = TitleBarHeightOption.Standard;
         tb.ButtonBackgroundColor = Microsoft.UI.Colors.Transparent;
         tb.ButtonInactiveBackgroundColor = Microsoft.UI.Colors.Transparent;
         tb.ButtonHoverBackgroundColor = Color.FromArgb(28, 255, 255, 255);
@@ -392,11 +411,14 @@ public sealed partial class MainWindow : Window
             if (_toastCollapseGen == _toastGen)
                 ToastBox.Visibility = Visibility.Collapsed;
         });
-        _hudHoldTimer = CreateTimer(TimeSpan.FromMilliseconds(530), FadeOutHud);
-        _hudCollapseTimer = CreateTimer(TimeSpan.FromMilliseconds(240), () =>
+        _hudHoldTimer = CreateTimer(TimeSpan.FromMilliseconds(680), FadeOutHud);
+        _hudCollapseTimer = CreateTimer(TimeSpan.FromMilliseconds(300), () =>
         {
             if (_hudCollapseGen == _hudGen)
+            {
+                _hudOpacity = 0f;
                 CenterHud.Visibility = Visibility.Collapsed;
+            }
         });
         _drawerCollapseTimer = CreateTimer(TimeSpan.FromMilliseconds(240), () =>
         {
@@ -440,15 +462,16 @@ public sealed partial class MainWindow : Window
         Root.DragOver += OnDragOver;
         Root.DragLeave += OnDragLeave;
         Root.Drop += OnDrop;
+        Root.PreviewKeyDown += OnRootPreviewKeyDown;
         Root.AddHandler(UIElement.KeyDownEvent, new KeyEventHandler(OnRootKeyDown), true);
         Root.AddHandler(UIElement.KeyUpEvent, new KeyEventHandler(OnRootKeyUp), true);
 
         StepBackButton.AddHandler(UIElement.PointerPressedEvent, new PointerEventHandler((_, e) => OnTransportHoldPressed(-1, e)), true);
         StepBackButton.AddHandler(UIElement.PointerReleasedEvent, new PointerEventHandler((_, e) => OnTransportHoldReleased(-1, e)), true);
-        StepBackButton.AddHandler(UIElement.PointerCaptureLostEvent, new PointerEventHandler((_, _) => CancelActiveHold()), true);
+        StepBackButton.AddHandler(UIElement.PointerCaptureLostEvent, new PointerEventHandler((_, _) => EndTransportHoldFromCaptureLost(-1)), true);
         StepForwardButton.AddHandler(UIElement.PointerPressedEvent, new PointerEventHandler((_, e) => OnTransportHoldPressed(1, e)), true);
         StepForwardButton.AddHandler(UIElement.PointerReleasedEvent, new PointerEventHandler((_, e) => OnTransportHoldReleased(1, e)), true);
-        StepForwardButton.AddHandler(UIElement.PointerCaptureLostEvent, new PointerEventHandler((_, _) => CancelActiveHold()), true);
+        StepForwardButton.AddHandler(UIElement.PointerCaptureLostEvent, new PointerEventHandler((_, _) => EndTransportHoldFromCaptureLost(1)), true);
 
         VideoPanel.DragOver += OnDragOver;
         VideoPanel.Drop += OnDrop;
@@ -467,6 +490,31 @@ public sealed partial class MainWindow : Window
         PlayerBar.PointerEntered += (_, _) => { _pointerOverChrome = true; ShowChrome(); };
         PlayerBar.PointerExited += (_, _) => { _pointerOverChrome = false; ScheduleHide(); };
         PlayerBar.SizeChanged += (_, _) => UpdateResponsiveBarControls();
+
+        DrawerSubtitlesScroll.AddHandler(UIElement.PointerWheelChangedEvent, new PointerEventHandler((_, _) =>
+        {
+            _lastSubUserScrollSec = _animClock.Elapsed.TotalSeconds;
+        }), true);
+        DrawerSubtitlesScroll.AddHandler(UIElement.PointerPressedEvent, new PointerEventHandler((_, _) =>
+        {
+            _subUserDraggingScroll = true;
+            _lastSubUserScrollSec = _animClock.Elapsed.TotalSeconds;
+        }), true);
+        DrawerSubtitlesScroll.AddHandler(UIElement.PointerReleasedEvent, new PointerEventHandler((_, _) =>
+        {
+            _subUserDraggingScroll = false;
+            _lastSubUserScrollSec = _animClock.Elapsed.TotalSeconds;
+        }), true);
+        DrawerSubtitlesScroll.AddHandler(UIElement.PointerCaptureLostEvent, new PointerEventHandler((_, _) =>
+        {
+            _subUserDraggingScroll = false;
+        }), true);
+        DrawerSubtitlesScroll.ViewChanged += (_, _) =>
+        {
+            double now = _animClock.Elapsed.TotalSeconds;
+            if (now - _lastSubAutoScrollSec > 0.45)
+                _lastSubUserScrollSec = now;
+        };
 
         SideDrawer.PointerEntered += (_, _) => { _pointerOverDrawer = true; ShowChrome(); };
         SideDrawer.PointerExited += (_, _) => { _pointerOverDrawer = false; ScheduleHide(); };
@@ -569,10 +617,6 @@ public sealed partial class MainWindow : Window
         EmptyRecentHeader.Text = Loc.T("empty.recent");
         DropHintText.Text = Loc.T("empty.drop_hint");
 
-        ToolTipService.SetToolTip(AppMenuButton, Loc.T("app.menu"));
-        TopMenuOpen.Text = Loc.T("app.open_ellipsis");
-        TopMenuSettings.Text = Loc.T("app.settings");
-        TopMenuExit.Text = Loc.T("app.exit");
         ToolTipService.SetToolTip(ZoomBadgeButton, Loc.T("controls.zoom_reset"));
 
         DrawerTabInfo.Content = Loc.T("drawer.tab_info");
@@ -605,6 +649,7 @@ public sealed partial class MainWindow : Window
         ToolTipService.SetToolTip(FullscreenButton, Loc.T("controls.fullscreen"));
         ToolTipService.SetToolTip(MoreButton, Loc.T("app.more"));
 
+        MoreMenuOpen.Text = Loc.T("app.open_ellipsis");
         MoreMenuInfo.Text = Loc.T("context.file_info");
         MoreMenuMarkers.Text = Loc.T("context.markers");
         MoreMenuSubtitles.Text = Loc.T("drawer.tab.subtitles");
@@ -625,7 +670,7 @@ public sealed partial class MainWindow : Window
         if (_compositionReady) return;
         _compositionReady = true;
 
-        _topBarVisual = PrepareTranslationVisual(TopBar);
+        _topBarVisual = PrepareTranslationVisual(TitleHostPanel);
         _topScrimVisual = PrepareTranslationVisual(TopScrim);
         _playerBarVisual = PrepareTranslationVisual(PlayerBar);
         _subtitleVisual = PrepareTranslationVisual(SubtitleBox);
@@ -743,6 +788,8 @@ public sealed partial class MainWindow : Window
 
         _chromeOpacity = EvaluateEasedOpacity(now, _chromeAnimStartTime, ChromeAnimDurationSec, _chromeAnimStart, _chromeAnimTarget);
         _drawerOpacity = EvaluateEasedOpacity(now, _drawerAnimStartTime, DrawerAnimDurationSec, _drawerAnimStart, _drawerAnimTarget);
+        _hudOpacity = EvaluateEasedOpacity(now, _hudAnimStartTime, _hudAnimDurationSec, _hudAnimStart, _hudAnimTarget);
+        _hudScale = EvaluateEasedOpacity(now, _hudScaleStartTime, _hudScaleDurationSec, _hudScaleStart, _hudScaleTarget);
 
         if (_marqueeActive)
         {
@@ -899,10 +946,12 @@ public sealed partial class MainWindow : Window
 
         if (!_mediaOpen || VideoPanel.Visibility != Visibility.Visible)
         {
+            TitleButton.Background = SolidFillBarBrush;
             _renderer.SetChromeBlur(0, 0, 0f);
             _renderer.SetGlassRegions(default, default);
             return;
         }
+        TitleButton.Background = _settings.SolidFillUi ? SolidFillBarBrush : TransparentBrush;
 
         double scaleX = VideoPanel.CompositionScaleX;
         double scaleY = VideoPanel.CompositionScaleY;
@@ -925,6 +974,49 @@ public sealed partial class MainWindow : Window
             catch
             {
                 drawerRegion = default;
+            }
+        }
+
+        GlassRegion topPillRegion = default;
+        if (_chromeOpacity > 0.001f && TitleButton.Visibility == Visibility.Visible && TitleButton.ActualWidth > 0 && TitleButton.ActualHeight > 0)
+        {
+            try
+            {
+                var pt = TitleButton.TransformToVisual(VideoPanel).TransformPoint(new Point(0, 0));
+                float slideY = (1f - _chromeOpacity) * -10f;
+                topPillRegion = new GlassRegion(
+                    (float)(pt.X * scaleX),
+                    (float)((pt.Y + slideY) * scaleY),
+                    (float)(TitleButton.ActualWidth * scaleX),
+                    (float)(TitleButton.ActualHeight * scaleY),
+                    (float)(17.0 * scaleX),
+                    _chromeOpacity);
+            }
+            catch
+            {
+                topPillRegion = default;
+            }
+        }
+
+        GlassRegion hudRegion = default;
+        if (_hudOpacity > 0.001f && CenterHud.Visibility == Visibility.Visible && CenterHud.ActualWidth > 0 && CenterHud.ActualHeight > 0)
+        {
+            try
+            {
+                var pt = CenterHud.TransformToVisual(VideoPanel).TransformPoint(new Point(0, 0));
+                float s = Math.Clamp(_hudScale, 0.7f, 1.2f);
+                float baseW = (float)(CenterHud.ActualWidth * scaleX);
+                float baseH = (float)(CenterHud.ActualHeight * scaleY);
+                float w = baseW * s;
+                float h = baseH * s;
+                float x = (float)(pt.X * scaleX) + (baseW - w) * 0.5f;
+                float y = (float)(pt.Y * scaleY) + (baseH - h) * 0.5f;
+                float cr = (float)(CenterHud.CornerRadius.TopLeft * scaleX * s);
+                hudRegion = new GlassRegion(x, y, w, h, cr, _hudOpacity);
+            }
+            catch
+            {
+                hudRegion = default;
             }
         }
 
@@ -952,13 +1044,13 @@ public sealed partial class MainWindow : Window
             }
 
             _renderer.SetChromeBlur(0, 0, 0f);
-            _renderer.SetGlassRegions(barRegion, drawerRegion);
+            _renderer.SetGlassRegions(barRegion, drawerRegion, topPillRegion, hudRegion);
         }
         else
         {
             int bottomPx = _chromeOpacity > 0.001f ? (int)Math.Round(PlayerBar.ActualHeight * scaleY) : 0;
             _renderer.SetChromeBlur(0, bottomPx, _chromeOpacity);
-            _renderer.SetGlassRegions(default, drawerRegion);
+            _renderer.SetGlassRegions(default, drawerRegion, topPillRegion, hudRegion);
         }
     }
 
@@ -1027,11 +1119,38 @@ public sealed partial class MainWindow : Window
         _activeSubtitleIndex = activeIdx;
         if (_renderedSubtitleCards.Count == 0) return;
 
+        Border? activeCard = null;
         foreach (var (idx, card) in _renderedSubtitleCards)
         {
             bool active = idx == activeIdx;
             card.Background = active ? SubtitleCardActiveBgBrush : SubtitleCardBgBrush;
             card.BorderBrush = active ? SubtitleCardActiveBorderBrush : SubtitleCardBorderBrush;
+            if (active) activeCard = card;
+        }
+
+        if (activeCard is not null &&
+            _drawerOpen &&
+            _drawerTab == DrawerTab.Subtitles &&
+            _editingSubtitleIndex < 0 &&
+            !_subUserDraggingScroll &&
+            (_animClock.Elapsed.TotalSeconds - _lastSubUserScrollSec) >= SubAutoScrollPauseAfterUserSec &&
+            DrawerSubtitlesScroll.ViewportHeight > 0)
+        {
+            try
+            {
+                var pt = activeCard.TransformToVisual(DrawerSubtitlesList).TransformPoint(new Point(0, 0));
+                double targetOffset = Math.Max(0, pt.Y - DrawerSubtitlesScroll.ViewportHeight * 0.35);
+                double maxOffset = Math.Max(0, DrawerSubtitlesScroll.ScrollableHeight);
+                targetOffset = Math.Min(targetOffset, maxOffset);
+                if (Math.Abs(targetOffset - DrawerSubtitlesScroll.VerticalOffset) > 6.0)
+                {
+                    _lastSubAutoScrollSec = _animClock.Elapsed.TotalSeconds;
+                    DrawerSubtitlesScroll.ChangeView(null, targetOffset, null, disableAnimation: false);
+                }
+            }
+            catch
+            {
+            }
         }
     }
 
@@ -1140,6 +1259,9 @@ public sealed partial class MainWindow : Window
         SideDrawer.Background = _settings.SolidFillUi
             ? SolidFillDrawerBrush
             : GetBrush("GlassSurfaceStrongBrush", Color.FromArgb(0xAD, 0x0C, 0x0E, 0x14));
+        bool useGpuGlass = !_settings.SolidFillUi && _mediaOpen && VideoPanel.Visibility == Visibility.Visible;
+        TitleButton.Background = useGpuGlass ? TransparentBrush : SolidFillBarBrush;
+        CenterHud.Background = useGpuGlass ? TransparentBrush : SolidFillBarBrush;
         _renderer?.SetBlurEnabled(!_settings.SolidFillUi);
 
         UpdateSubtitleShift(animate: _compositionReady);
@@ -1578,6 +1700,7 @@ public sealed partial class MainWindow : Window
             var player = opened.Player;
             _player = player;
             player.LoopEnabled = _loopEnabled;
+            player.SetVolume(_muted ? 0f : _volume);
             player.SetLoudnessNormalization(_settings.LoudnessNormStrength);
             player.InitializeAudioAndStart();
             _currentSourceProfile = profile;
@@ -1751,8 +1874,8 @@ public sealed partial class MainWindow : Window
 
             UpdateTimeUi(0);
 
-            player.Play();
             player.SetVolume(_muted ? 0f : _volume);
+            player.Play();
             SetPlayButtonState(player.IsPlaying);
 
             _smtc.SetMedia(name, info.ShortLabel, isAudioOnly: !info.HasVideo);
@@ -2729,12 +2852,22 @@ public sealed partial class MainWindow : Window
     private void OnStepBackClick(object sender, RoutedEventArgs e)
     {
         Root.Focus(FocusState.Programmatic);
+        if (_suppressNextStepClick)
+        {
+            _suppressNextStepClick = false;
+            return;
+        }
         StepFolderMedia(-1);
     }
 
     private void OnStepForwardClick(object sender, RoutedEventArgs e)
     {
         Root.Focus(FocusState.Programmatic);
+        if (_suppressNextStepClick)
+        {
+            _suppressNextStepClick = false;
+            return;
+        }
         StepFolderMedia(1);
     }
 
@@ -2792,6 +2925,7 @@ public sealed partial class MainWindow : Window
         _holdKeyShift = false;
         _holdStartSec = _animClock.Elapsed.TotalSeconds;
         _holdShuttleActive = false;
+        _suppressNextStepClick = false;
         _holdCurrentSpeed = 0f;
         _shuttleTimer.Start();
     }
@@ -2800,14 +2934,20 @@ public sealed partial class MainWindow : Window
     {
         if (_holdDir != dir || _holdFromKeyboard) return;
 
-        bool wasShuttle = _holdShuttleActive;
         EndShuttleIfActive();
         _holdDir = 0;
         _shuttleTimer.Stop();
         Root.Focus(FocusState.Programmatic);
+    }
 
-        if (!wasShuttle)
-            StepFolderMedia(dir);
+    private void EndTransportHoldFromCaptureLost(int dir)
+    {
+        if (_holdDir != dir || _holdFromKeyboard) return;
+        // Button releases pointer capture right before Click fires: end shuttle cleanly
+        // without interfering with Click (which checks _suppressNextStepClick).
+        EndShuttleIfActive();
+        _holdDir = 0;
+        _shuttleTimer.Stop();
     }
 
     private void CancelActiveHold()
@@ -2828,21 +2968,23 @@ public sealed partial class MainWindow : Window
 
         double now = _animClock.Elapsed.TotalSeconds;
         double elapsed = now - _holdStartSec;
-        double threshold = _holdFromKeyboard ? 0.30 : 0.32;
+        double threshold = _holdFromKeyboard ? 0.28 : 0.30;
         if (elapsed < threshold) return;
 
         float targetSpeed;
         if (_holdFromKeyboard)
-            targetSpeed = elapsed >= 2.5 ? 8f : (elapsed >= 1.3 ? 4f : 2f);
+            targetSpeed = elapsed >= 2.2 ? 8f : (elapsed >= 1.15 ? 4f : 2f);
         else
-            targetSpeed = elapsed >= 1.4 ? 4f : 2f;
+            targetSpeed = elapsed >= 1.25 ? 4f : 2f;
 
         if (!_holdShuttleActive)
         {
             _holdShuttleActive = true;
+            if (!_holdFromKeyboard) _suppressNextStepClick = true;
             _savedShuttleRate = _playbackRate;
             _savedShuttleWasPlaying = IsAnyPlaying;
             _lastShuttleTickSec = now;
+            _lastShuttleSeekSec = 0;
             _shuttleVirtualPosUs = ActivePositionUs;
             _shuttleUsingRate = false;
         }
@@ -2884,10 +3026,14 @@ public sealed partial class MainWindow : Window
             else nextUs = Math.Max(0, nextUs);
             _shuttleVirtualPosUs = nextUs;
 
-            _next = null;
-            _brawPlayer?.Seek(nextUs);
-            _player?.Seek(nextUs);
             UpdateTimeUi(nextUs);
+            if (now - _lastShuttleSeekSec >= 0.14)
+            {
+                _lastShuttleSeekSec = now;
+                _next = null;
+                _brawPlayer?.Seek(nextUs);
+                _player?.Seek(nextUs);
+            }
         }
 
         if (MathF.Abs(_holdCurrentSpeed - targetSpeed) > 0.01f)
@@ -5490,7 +5636,7 @@ public sealed partial class MainWindow : Window
             UpdateSubtitleShift(animate: true);
         }
 
-        TopBar.IsHitTestVisible = true;
+        TitleHostPanel.IsHitTestVisible = true;
         PlayerBar.IsHitTestVisible = true;
         if (!keepOpen) ScheduleHide();
     }
@@ -5534,7 +5680,7 @@ public sealed partial class MainWindow : Window
         }
         UpdateSubtitleShift(animate: true);
 
-        TopBar.IsHitTestVisible = false;
+        TitleHostPanel.IsHitTestVisible = false;
         PlayerBar.IsHitTestVisible = false;
         HideThumbPreview();
     }
@@ -5559,33 +5705,62 @@ public sealed partial class MainWindow : Window
 
     private void ShowHud(string glyph, string? label = null)
     {
+        bool useGpuGlass = !_settings.SolidFillUi && _mediaOpen && VideoPanel.Visibility == Visibility.Visible;
+        CenterHud.Background = useGpuGlass ? TransparentBrush : SolidFillBarBrush;
+
         HudIcon.Glyph = glyph;
         if (string.IsNullOrEmpty(label))
         {
             HudText.Visibility = Visibility.Collapsed;
+            CenterHud.Padding = new Thickness(28, 28, 28, 28);
+            CenterHud.CornerRadius = new CornerRadius(48);
         }
         else
         {
             HudText.Text = label;
             HudText.Visibility = Visibility.Visible;
+            CenterHud.Padding = new Thickness(28, 20, 28, 20);
+            CenterHud.CornerRadius = new CornerRadius(28);
         }
 
         _hudGen++;
         _hudCollapseTimer.Stop();
+        bool alreadyVisible = CenterHud.Visibility == Visibility.Visible && _hudOpacity > 0.15f;
         CenterHud.Visibility = Visibility.Visible;
+
+        double now = _animClock.Elapsed.TotalSeconds;
+        _hudAnimStart = _hudOpacity;
+        _hudAnimTarget = 1f;
+        _hudAnimStartTime = now;
+        _hudAnimDurationSec = alreadyVisible ? 0.10 : 0.19;
+
+        _hudScaleStart = alreadyVisible ? 1.045f : 0.86f;
+        _hudScaleTarget = 1f;
+        _hudScaleStartTime = now;
+        _hudScaleDurationSec = alreadyVisible ? 0.18 : 0.21;
 
         if (_compositor is not null && _hudVisual is not null)
         {
+            CenterHud.UpdateLayout();
             float cx = (float)(CenterHud.ActualWidth * 0.5);
             float cy = (float)(CenterHud.ActualHeight * 0.5);
-            if (cx <= 0 || cy <= 0) { cx = 32f; cy = 24f; }
+            if (cx <= 0 || cy <= 0) { cx = 48f; cy = 48f; }
             _hudVisual.CenterPoint = new Vector3(cx, cy, 0f);
 
-            AnimateScalar(_hudVisual, "Opacity", 1f, 110);
+            AnimateScalar(_hudVisual, "Opacity", 1f, alreadyVisible ? 100 : 190);
             var scale = _compositor.CreateVector3KeyFrameAnimation();
-            scale.Duration = TimeSpan.FromMilliseconds(110);
-            scale.InsertKeyFrame(0f, new Vector3(0.88f, 0.88f, 1f));
-            scale.InsertKeyFrame(1f, new Vector3(1f, 1f, 1f), CreateEaseOut());
+            scale.Duration = TimeSpan.FromMilliseconds(alreadyVisible ? 180 : 210);
+            if (alreadyVisible)
+            {
+                // Smooth tactile pulse on rapid clicks — no harsh shrink/reset
+                scale.InsertKeyFrame(0.35f, new Vector3(1.05f, 1.05f, 1f), CreateEaseOut());
+                scale.InsertKeyFrame(1f, new Vector3(1f, 1f, 1f), CreateEaseOut());
+            }
+            else
+            {
+                scale.InsertKeyFrame(0f, new Vector3(0.86f, 0.86f, 1f));
+                scale.InsertKeyFrame(1f, new Vector3(1f, 1f, 1f), CreateEaseOut());
+            }
             _hudVisual.StartAnimation("Scale", scale);
         }
 
@@ -5596,14 +5771,30 @@ public sealed partial class MainWindow : Window
     private void FadeOutHud()
     {
         _hudCollapseGen = _hudGen;
-        if (_hudVisual is not null)
+        double now = _animClock.Elapsed.TotalSeconds;
+        _hudAnimStart = _hudOpacity;
+        _hudAnimTarget = 0f;
+        _hudAnimStartTime = now;
+        _hudAnimDurationSec = 0.28;
+
+        _hudScaleStart = _hudScale;
+        _hudScaleTarget = 0.94f;
+        _hudScaleStartTime = now;
+        _hudScaleDurationSec = 0.28;
+
+        if (_compositor is not null && _hudVisual is not null)
         {
-            AnimateScalar(_hudVisual, "Opacity", 0f, 220);
+            AnimateScalar(_hudVisual, "Opacity", 0f, 280);
+            var scale = _compositor.CreateVector3KeyFrameAnimation();
+            scale.Duration = TimeSpan.FromMilliseconds(280);
+            scale.InsertKeyFrame(1f, new Vector3(0.94f, 0.94f, 1f), CreateEaseOut());
+            _hudVisual.StartAnimation("Scale", scale);
             _hudCollapseTimer.Stop();
             _hudCollapseTimer.Start();
         }
         else
         {
+            _hudOpacity = 0f;
             CenterHud.Visibility = Visibility.Collapsed;
         }
     }
@@ -5732,6 +5923,38 @@ public sealed partial class MainWindow : Window
 
     // ====================== keyboard ======================
 
+    private void OnRootPreviewKeyDown(object sender, KeyRoutedEventArgs e)
+    {
+        if (e.Key != VirtualKey.Left && e.Key != VirtualKey.Right) return;
+        if (FocusManager.GetFocusedElement(Root.XamlRoot) is TextBox) return;
+
+        bool shift = InputKeyboardSource.GetKeyStateForCurrentThread(VirtualKey.Shift)
+            .HasFlag(Windows.UI.Core.CoreVirtualKeyStates.Down);
+        int dir = e.Key == VirtualKey.Right ? 1 : -1;
+
+        if (_isPhoto)
+        {
+            StepPhoto(dir);
+            e.Handled = true;
+            return;
+        }
+
+        if (!HasActiveMedia) return;
+
+        if (_holdDir != dir || !_holdFromKeyboard)
+        {
+            CancelActiveHold();
+            _holdDir = dir;
+            _holdFromKeyboard = true;
+            _holdKeyShift = shift;
+            _holdStartSec = _animClock.Elapsed.TotalSeconds;
+            _holdShuttleActive = false;
+            _holdCurrentSpeed = 0f;
+            _shuttleTimer.Start();
+        }
+        e.Handled = true;
+    }
+
     private void OnRootKeyDown(object sender, KeyRoutedEventArgs e)
     {
         if (FocusManager.GetFocusedElement(Root.XamlRoot) is TextBox)
@@ -5765,45 +5988,9 @@ public sealed partial class MainWindow : Window
                 if (!_isPhoto && HasActiveMedia) TogglePlay(withHud: true);
                 break;
             case VirtualKey.Right:
-                if (_isPhoto)
-                {
-                    StepPhoto(1);
-                }
-                else if (HasActiveMedia)
-                {
-                    if (!e.KeyStatus.WasKeyDown)
-                    {
-                        CancelActiveHold();
-                        _holdDir = 1;
-                        _holdFromKeyboard = true;
-                        _holdKeyShift = shift;
-                        _holdStartSec = _animClock.Elapsed.TotalSeconds;
-                        _holdShuttleActive = false;
-                        _holdCurrentSpeed = 0f;
-                        _shuttleTimer.Start();
-                    }
-                }
-                break;
             case VirtualKey.Left:
-                if (_isPhoto)
-                {
-                    StepPhoto(-1);
-                }
-                else if (HasActiveMedia)
-                {
-                    if (!e.KeyStatus.WasKeyDown)
-                    {
-                        CancelActiveHold();
-                        _holdDir = -1;
-                        _holdFromKeyboard = true;
-                        _holdKeyShift = shift;
-                        _holdStartSec = _animClock.Elapsed.TotalSeconds;
-                        _holdShuttleActive = false;
-                        _holdCurrentSpeed = 0f;
-                        _shuttleTimer.Start();
-                    }
-                }
-                break;
+                // Handled in OnRootPreviewKeyDown before XYFocus/child controls can intercept arrows.
+                return;
             case VirtualKey.Up:
                 AdjustVolume(0.05f, withHud: true);
                 break;

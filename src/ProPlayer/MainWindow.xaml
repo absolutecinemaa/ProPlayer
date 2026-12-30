@@ -17,8 +17,8 @@
             </Border.Background>
         </Border>
 
-        <!-- Video / photo presentation surface -->
-        <SwapChainPanel x:Name="VideoPanel" AllowDrop="True">
+        <!-- Video / photo presentation surface (Opacity=0.998 prevents Win10 DWM DirectFlip from dropping premultiplied alpha) -->
+        <SwapChainPanel x:Name="VideoPanel" AllowDrop="True" Opacity="0.998">
             <SwapChainPanel.ContextFlyout>
                 <MenuFlyout x:Name="VideoContextFlyout" Opening="OnVideoContextOpening">
                     <MenuFlyoutItem Text="О файле" Click="OnContextFileInfo" />
@@ -199,39 +199,13 @@
             </Border.Background>
         </Border>
 
-        <!-- Title bar (SetTitleBar target) -->
+        <!-- Title bar (SetTitleBar target — kept hit-test-visible so Win10 caption buttons never stick) -->
         <Grid x:Name="TopBar" VerticalAlignment="Top" Height="54" Background="Transparent">
             <Grid.ColumnDefinitions>
-                <ColumnDefinition Width="Auto" />
+                <ColumnDefinition Width="150" />
                 <ColumnDefinition Width="*" />
                 <ColumnDefinition Width="150" />
             </Grid.ColumnDefinitions>
-
-            <Button x:Name="AppMenuButton"
-                    Grid.Column="0"
-                    Width="38"
-                    Height="38"
-                    Margin="12,0,0,0"
-                    Padding="0"
-                    CornerRadius="19"
-                    VerticalAlignment="Center"
-                    Style="{StaticResource GlassPillButtonStyle}"
-                    ToolTipService.ToolTip="Меню">
-                <FontIcon Glyph="&#xE700;" FontSize="16" Foreground="{StaticResource PlayerText}" />
-                <Button.Flyout>
-                    <MenuFlyout Placement="BottomEdgeAlignedLeft">
-                        <MenuFlyoutItem x:Name="TopMenuOpen" Text="Открыть файл…" Click="OnMenuOpen">
-                            <MenuFlyoutItem.KeyboardAccelerators>
-                                <KeyboardAccelerator Key="O" Modifiers="Control" />
-                            </MenuFlyoutItem.KeyboardAccelerators>
-                        </MenuFlyoutItem>
-                        <MenuFlyoutSeparator />
-                        <MenuFlyoutItem x:Name="TopMenuSettings" Text="Настройки" Click="OnMenuSettings" />
-                        <MenuFlyoutSeparator />
-                        <MenuFlyoutItem x:Name="TopMenuExit" Text="Выход" Click="OnMenuExit" />
-                    </MenuFlyout>
-                </Button.Flyout>
-            </Button>
 
             <StackPanel x:Name="TitleHostPanel"
                         Grid.Column="0"
@@ -242,6 +216,9 @@
                         Orientation="Horizontal"
                         Spacing="6">
                 <Button x:Name="TitleButton"
+                        Background="Transparent"
+                        BorderThickness="0"
+                        CornerRadius="17"
                         Style="{StaticResource GlassPillButtonStyle}">
                     <StackPanel Orientation="Horizontal" Spacing="8" VerticalAlignment="Center">
                         <Grid x:Name="TitleMarqueeHost"
@@ -751,6 +728,7 @@
                             <StackPanel x:Name="VideoTransportPanel" Orientation="Horizontal" Spacing="6" VerticalAlignment="Center">
                                 <Button x:Name="StepBackButton"
                                         Style="{StaticResource GlassIconButtonStyle}"
+                                        Click="OnStepBackClick"
                                         ToolTipService.ToolTip="Предыдущий файл (удержание — перемотка назад)">
                                     <Viewbox Width="18" Height="18" HorizontalAlignment="Center" VerticalAlignment="Center">
                                         <Canvas Width="24" Height="24">
@@ -811,6 +789,7 @@
                                 </Button>
                                 <Button x:Name="StepForwardButton"
                                         Style="{StaticResource GlassIconButtonStyle}"
+                                        Click="OnStepForwardClick"
                                         ToolTipService.ToolTip="Следующий файл (удержание — перемотка вперёд)">
                                     <Viewbox Width="18" Height="18" HorizontalAlignment="Center" VerticalAlignment="Center">
                                         <Canvas Width="24" Height="24">
@@ -1230,6 +1209,8 @@
                                 </Viewbox>
                                 <Button.Flyout>
                                     <MenuFlyout Placement="TopEdgeAlignedRight">
+                                        <MenuFlyoutItem x:Name="MoreMenuOpen" Text="Открыть файл…" Click="OnMenuOpen" />
+                                        <MenuFlyoutSeparator />
                                         <MenuFlyoutItem x:Name="MoreMenuInfo" Text="О файле" Click="OnContextFileInfo" />
                                         <MenuFlyoutItem x:Name="MoreMenuMarkers" Text="Метки" Click="OnContextMarkers" />
                                         <MenuFlyoutItem x:Name="MoreMenuSubtitles" Text="Субтитры" Click="OnContextSubtitles" />
@@ -1324,21 +1305,23 @@
             </Grid>
         </Canvas>
 
-        <!-- Center transient HUD feedback -->
+        <!-- Center transient HUD feedback (larger smoked glass pill matching PlayerBar) -->
         <Border x:Name="CenterHud"
                 HorizontalAlignment="Center"
                 VerticalAlignment="Center"
-                CornerRadius="26"
-                Background="#CC101218"
-                BorderBrush="#26FFFFFF"
-                BorderThickness="1"
-                Padding="18,12"
+                MinWidth="96"
+                MinHeight="96"
+                CornerRadius="28"
+                Background="Transparent"
+                BackgroundSizing="OuterBorderEdge"
+                BorderThickness="0"
+                Padding="26,20"
                 IsHitTestVisible="False"
                 Visibility="Collapsed">
-            <StackPanel Orientation="Horizontal" Spacing="8" VerticalAlignment="Center">
-                <FontIcon x:Name="HudIcon" Glyph="&#xE768;" FontSize="22" Foreground="{StaticResource PlayerText}" />
+            <StackPanel Orientation="Horizontal" Spacing="12" HorizontalAlignment="Center" VerticalAlignment="Center">
+                <FontIcon x:Name="HudIcon" Glyph="&#xE768;" FontSize="36" Foreground="{StaticResource PlayerText}" />
                 <TextBlock x:Name="HudText"
-                           FontSize="14"
+                           FontSize="19"
                            FontWeight="SemiBold"
                            Foreground="{StaticResource PlayerText}"
                            VerticalAlignment="Center"

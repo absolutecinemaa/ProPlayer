@@ -704,12 +704,18 @@ public static class ImageLoader
                 }
             }
 
+            // Windows 10 WIC ColorManageToSRgb clobbers alpha to opaque (255) on transparent PNG/WebP/TIFF;
+            // keep sRGB color management for opaque photos (JPEG/HEIC/RAW) and preserve true alpha when present.
+            ColorManagementMode colorMode = decoder.BitmapAlphaMode == BitmapAlphaMode.Ignore
+                ? ColorManagementMode.ColorManageToSRgb
+                : ColorManagementMode.DoNotColorManage;
+
             bitmap = await decoder.GetSoftwareBitmapAsync(
                 BitmapPixelFormat.Bgra8,
                 BitmapAlphaMode.Premultiplied,
                 transform,
                 ExifOrientationMode.RespectExifOrientation,
-                ColorManagementMode.ColorManageToSRgb).AsTask(ct).ConfigureAwait(false);
+                colorMode).AsTask(ct).ConfigureAwait(false);
             if (ct.IsCancellationRequested) return null;
 
             int width = bitmap.PixelWidth;

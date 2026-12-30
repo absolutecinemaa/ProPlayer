@@ -54,7 +54,6 @@ public sealed class AudioEngine : IDisposable
     private bool _freshAfterReset = true;
     private float _rate = 1f;
     private float _volume = 1f;
-    private float _appliedVolume = 1f;
     private float _loudnessStrength;
     private bool _playing;
 
@@ -137,7 +136,7 @@ public sealed class AudioEngine : IDisposable
                 DiscardOnBufferOverflow = true,
                 ReadFully = false,
             };
-            _tracked = new TrackedWaveProvider(_buffer);
+            _tracked = new TrackedWaveProvider(_buffer, _sampleEncoding, _format.Channels);
 
             int actualLatencyMs;
             (_output, actualLatencyMs) = CreateAndInitOutput(_device, _tracked);
@@ -304,13 +303,27 @@ public sealed class AudioEngine : IDisposable
         }
     }
 
+    /// <summary>
+    /// Converts UI volume (0..1 = 0..100%, 1..3 = 100..300% boost) into perceptual linear amplitude.
+    /// Uses a 2.5-power curve below 100% (~50 dB drop at 10%, -15 dB at 50%) so low slider positions
+    /// are genuinely quiet while 100..300% boosts smoothly up to +9.5 dB through the soft limiter.
+    /// </summary>
+    public static float ToPerceptualGain(float volume)
+    {
+        if (!float.IsFinite(volume) || volume <= 0.0001f) return 0f;
+        float clamped = Math.Clamp(volume, 0f, 3f);
+        return clamped <= 1f ? MathF.Pow(clamped, 2.5f) : clamped;
+    }
+
     public void SetVolume(float volume)
     {
         float clamped = float.IsFinite(volume) ? Math.Clamp(volume, 0f, 3f) : 0f;
+        float gain = ToPerceptualGain(clamped);
         lock (_sync)
         {
             _volume = clamped;
         }
+        _tracked.SetTargetGain(gain);
     }
 
     public void SetLoudnessNormalization(float strength)
@@ -567,34 +580,8 @@ public sealed class AudioEngine : IDisposable
         if (_loudnessStrength > 0.0001f)
             _leveler.Process(_dspScratch, frames, _loudnessStrength);
 
-        // 2. Software volume (0..300%) with short ramp to prevent clicks + true-peak tanh soft limiter.
-        float targetVol = _volume;
-        float startVol = _appliedVolume;
-        int rampFrames = Math.Min(frames, 256);
-        float volStep = (rampFrames > 0 && MathF.Abs(targetVol - startVol) > 1e-4f)
-            ? (targetVol - startVol) / rampFrames
-            : 0f;
-
-        if (volStep != 0f)
-        {
-            for (int i = 0; i < rampFrames; i++)
-            {
-                float vol = startVol + volStep * (i + 1);
-                int baseIdx = i * ch;
-                for (int c = 0; c < ch; c++)
-                    _dspScratch[baseIdx + c] = SoftLimit(_dspScratch[baseIdx + c] * vol);
-            }
-            int tailStart = rampFrames * ch;
-            for (int s = tailStart; s < samples; s++)
-                _dspScratch[s] = SoftLimit(_dspScratch[s] * targetVol);
-        }
-        else
-        {
-            for (int s = 0; s < samples; s++)
-                _dspScratch[s] = SoftLimit(_dspScratch[s] * targetVol);
-        }
-        _appliedVolume = targetVol;
-
+        // User volume (perceptual curve + soft limiter) is applied at WASAPI Read() time inside
+        // TrackedWaveProvider so volume/mute changes take effect within 30ms with zero buffer lag.
         int bytesPerSample = _sampleEncoding switch
         {
             SampleEncoding.Float32 => 4,
@@ -675,28 +662,153 @@ public sealed class AudioEngine : IDisposable
     }
 
     /// <summary>
-    /// Wraps a BufferedWaveProvider (with ReadFully = false) and counts ONLY real
-    /// decoded bytes read by WASAPI, zero-filling underrun tails without advancing
-    /// the playback clock.
+    /// Wraps a BufferedWaveProvider (with ReadFully = false), counts ONLY real
+    /// decoded bytes read by WASAPI, zero-fills underrun tails without advancing
+    /// the playback clock, and applies perceptual software gain + soft limiter
+    /// directly in the low-latency WASAPI render callback (no 0.5s buffer lag).
     /// </summary>
     private sealed class TrackedWaveProvider : IWaveProvider
     {
         private readonly BufferedWaveProvider _inner;
+        private readonly SampleEncoding _encoding;
+        private readonly int _channels;
+        private readonly int _bytesPerFrame;
         private long _realBytesRead;
+        private float _targetGain = 1f;
+        private float _appliedGain = 1f;
+        private bool _gainInitialized;
 
-        public TrackedWaveProvider(BufferedWaveProvider inner) => _inner = inner;
+        public TrackedWaveProvider(BufferedWaveProvider inner, SampleEncoding encoding, int channels)
+        {
+            _inner = inner;
+            _encoding = encoding;
+            _channels = Math.Max(1, channels);
+            int bps = encoding switch
+            {
+                SampleEncoding.Float32 => 4,
+                SampleEncoding.Int32 => 4,
+                SampleEncoding.Int24 => 3,
+                _ => 2,
+            };
+            _bytesPerFrame = _channels * bps;
+        }
 
         public WaveFormat WaveFormat => _inner.WaveFormat;
         public long RealBytesRead => Volatile.Read(ref _realBytesRead);
+
+        public void SetTargetGain(float gain)
+        {
+            Volatile.Write(ref _targetGain, gain);
+        }
 
         public int Read(byte[] buffer, int offset, int count)
         {
             int read = _inner.Read(buffer, offset, count);
             if (read > 0)
+            {
                 Interlocked.Add(ref _realBytesRead, read);
+                ApplyGainInPlace(buffer.AsSpan(offset, read));
+            }
             if (read < count)
                 Array.Clear(buffer, offset + read, count - read);
             return count;
+        }
+
+        private void ApplyGainInPlace(Span<byte> data)
+        {
+            float target = Volatile.Read(ref _targetGain);
+            if (!_gainInitialized)
+            {
+                _appliedGain = target;
+                _gainInitialized = true;
+            }
+
+            int frames = _bytesPerFrame > 0 ? data.Length / _bytesPerFrame : 0;
+            if (frames <= 0) return;
+
+            float start = _appliedGain;
+            bool ramping = MathF.Abs(target - start) > 1e-4f;
+            if (!ramping && target <= 0.00001f)
+            {
+                data.Clear();
+                _appliedGain = 0f;
+                return;
+            }
+            if (!ramping && MathF.Abs(target - 1f) < 1e-4f)
+            {
+                _appliedGain = 1f;
+                return;
+            }
+
+            int rampFrames = ramping ? Math.Min(frames, 128) : 0;
+            float step = rampFrames > 0 ? (target - start) / rampFrames : 0f;
+            int ch = _channels;
+
+            switch (_encoding)
+            {
+                case SampleEncoding.Float32:
+                {
+                    var samples = MemoryMarshal.Cast<byte, float>(data);
+                    for (int f = 0; f < frames; f++)
+                    {
+                        float g = f < rampFrames ? start + step * (f + 1) : target;
+                        int baseIdx = f * ch;
+                        for (int c = 0; c < ch; c++)
+                            samples[baseIdx + c] = SoftLimit(samples[baseIdx + c] * g);
+                    }
+                    break;
+                }
+                case SampleEncoding.Int16:
+                {
+                    var samples = MemoryMarshal.Cast<byte, short>(data);
+                    for (int f = 0; f < frames; f++)
+                    {
+                        float g = f < rampFrames ? start + step * (f + 1) : target;
+                        int baseIdx = f * ch;
+                        for (int c = 0; c < ch; c++)
+                        {
+                            float s = SoftLimit((samples[baseIdx + c] / 32768f) * g);
+                            samples[baseIdx + c] = (short)Math.Clamp(s * 32767f, short.MinValue, short.MaxValue);
+                        }
+                    }
+                    break;
+                }
+                case SampleEncoding.Int32:
+                {
+                    var samples = MemoryMarshal.Cast<byte, int>(data);
+                    for (int f = 0; f < frames; f++)
+                    {
+                        float g = f < rampFrames ? start + step * (f + 1) : target;
+                        int baseIdx = f * ch;
+                        for (int c = 0; c < ch; c++)
+                        {
+                            float s = SoftLimit((float)(samples[baseIdx + c] / 2147483648.0) * g);
+                            samples[baseIdx + c] = (int)Math.Clamp(s * 2147483648.0, int.MinValue, int.MaxValue);
+                        }
+                    }
+                    break;
+                }
+                case SampleEncoding.Int24:
+                {
+                    int o = 0;
+                    for (int f = 0; f < frames; f++)
+                    {
+                        float g = f < rampFrames ? start + step * (f + 1) : target;
+                        for (int c = 0; c < ch; c++)
+                        {
+                            int raw = data[o] | (data[o + 1] << 8) | ((sbyte)data[o + 2] << 16);
+                            float s = SoftLimit((raw / 8388608f) * g);
+                            int outVal = (int)Math.Clamp(s * 8388607.0, -8388608.0, 8388607.0);
+                            data[o++] = (byte)(outVal & 0xFF);
+                            data[o++] = (byte)((outVal >> 8) & 0xFF);
+                            data[o++] = (byte)((outVal >> 16) & 0xFF);
+                        }
+                    }
+                    break;
+                }
+            }
+
+            _appliedGain = target;
         }
     }
 

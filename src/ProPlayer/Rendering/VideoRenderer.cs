@@ -50,7 +50,7 @@ public sealed class VideoRenderer : IDisposable
         }
     }
 
-    private readonly SwapChainPanel _panel;
+    private SwapChainPanel _panel;
     private readonly List<ProjectorTarget> _projectors = new();
     private int _nextProjectorId = 1;
 
@@ -161,7 +161,7 @@ public sealed class VideoRenderer : IDisposable
     private int _sceneW, _sceneH, _blurAW, _blurAH, _blurBW, _blurBH, _blurCW, _blurCH, _blurDW, _blurDH;
     private int _blurTopPx, _blurBottomPx;
     private float _blurBottomOpacity = 1f;
-    private GlassRegion _glassPrimary, _glassSecondary;
+    private GlassRegion _glassPrimary, _glassSecondary, _glassTopPill, _glassHud;
     private bool _blurEnabled = true;
 
     public void SetBlurEnabled(bool enabled) => _blurEnabled = enabled;
@@ -173,10 +173,16 @@ public sealed class VideoRenderer : IDisposable
         _blurBottomOpacity = Math.Clamp(bottomOpacity, 0f, 1f);
     }
 
-    public void SetGlassRegions(GlassRegion primary, GlassRegion secondary = default)
+    public void SetGlassRegions(
+        GlassRegion primary,
+        GlassRegion secondary = default,
+        GlassRegion topPill = default,
+        GlassRegion hud = default)
     {
         _glassPrimary = primary;
         _glassSecondary = secondary;
+        _glassTopPill = topPill;
+        _glassHud = hud;
     }
 
     public void SetCheckerboard(bool on) => _checkerboard = on;
@@ -562,6 +568,14 @@ public sealed class VideoRenderer : IDisposable
         _sceneTex = _blurATex = _blurBTex = _blurCTex = _blurDTex = null;
     }
 
+    public void ReattachPanel(SwapChainPanel panel)
+    {
+        if (!_initialized) return;
+        try { SwapChainPanelInterop.SetSwapChain(_panel, IntPtr.Zero); } catch { }
+        _panel = panel;
+        SwapChainPanelInterop.SetSwapChain(_panel, _swapChain.NativePointer);
+    }
+
     public void Resize(int pixelWidth, int pixelHeight)
     {
         if (!_initialized) return;
@@ -721,9 +735,11 @@ public sealed class VideoRenderer : IDisposable
                      1f / _width, 1f / _height, top, fadeEnd, _blurBottomOpacity, useAlphaBlend: true);
             }
 
-            // 5) rounded-rect frosted glass regions (floating capsule, side drawer)
+            // 5) rounded-rect frosted glass regions — all sample the single shared _blurASrv pass
             BlitGlassRegion(_glassPrimary);
             BlitGlassRegion(_glassSecondary);
+            BlitGlassRegion(_glassTopPill);
+            BlitGlassRegion(_glassHud);
         }
 
         // 6) zero-copy clean projector outputs (submit without waiting on extra vsync)

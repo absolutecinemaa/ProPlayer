@@ -18,6 +18,8 @@ internal sealed class FrostedAcrylicBackdrop : SystemBackdrop
     private readonly IntPtr _hwnd;
     private DesktopAcrylicController? _controller;
     private SystemBackdropConfiguration? _config;
+    private Windows.UI.Composition.Compositor? _wuiCompositor;
+    private Windows.UI.Composition.CompositionColorBrush? _transparentBrush;
 
     public FrostedAcrylicBackdrop(IntPtr hwnd)
     {
@@ -51,7 +53,7 @@ internal sealed class FrostedAcrylicBackdrop : SystemBackdrop
         }
         else if (_hwnd != IntPtr.Zero)
         {
-            WindowBlur.EnableAcrylic(_hwnd, a: 0x72, r: 0x0C, g: 0x0E, b: 0x14);
+            WindowBlur.EnableAcrylic(_hwnd, a: 0x7A, r: 0x0C, g: 0x0E, b: 0x14);
         }
     }
 
@@ -76,6 +78,14 @@ internal sealed class FrostedAcrylicBackdrop : SystemBackdrop
             _controller.Dispose();
             _controller = null;
         }
+        if (_transparentBrush is not null)
+        {
+            disconnectedTarget.SystemBackdrop = null;
+            _transparentBrush.Dispose();
+            _transparentBrush = null;
+        }
+        _wuiCompositor?.Dispose();
+        _wuiCompositor = null;
         _config = null;
     }
 }
