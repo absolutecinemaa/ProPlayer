@@ -89,6 +89,8 @@ public sealed partial class MainWindow : Window
     private readonly DispatcherQueueTimer _cursorHideTimer;
     private bool _cursorHidden;
     private bool _pointerInWindow;
+    private SubclassProc? _cursorSubclassProc;
+    private readonly List<IntPtr> _cursorSubclassedHwnds = new();
     private readonly DispatcherQueueTimer _toastHideTimer;
     private readonly DispatcherQueueTimer _toastCollapseTimer;
     private readonly DispatcherQueueTimer _hudHoldTimer;
@@ -350,6 +352,7 @@ public sealed partial class MainWindow : Window
         SetTitleBar(TopBar);
 
         var hwnd = WinRT.Interop.WindowNative.GetWindowHandle(this);
+        InstallCursorSubclass(hwnd);
         if (_isPhotoWindow)
         {
             TryConfigurePhotoTaskbarIdentity(hwnd);
@@ -6375,11 +6378,74 @@ public sealed partial class MainWindow : Window
     [StructLayout(LayoutKind.Sequential)]
     private struct POINT { public int X; public int Y; }
 
+    private delegate IntPtr SubclassProc(IntPtr hWnd, uint uMsg, IntPtr wParam, IntPtr lParam, UIntPtr uIdSubclass, UIntPtr dwRefData);
+    private delegate bool EnumWindowsProc(IntPtr hWnd, IntPtr lParam);
+
+    [DllImport("comctl32.dll", SetLastError = true)]
+    private static extern bool SetWindowSubclass(IntPtr hWnd, SubclassProc pfnSubclass, UIntPtr uIdSubclass, UIntPtr dwRefData);
+
+    [DllImport("comctl32.dll", SetLastError = true)]
+    private static extern bool RemoveWindowSubclass(IntPtr hWnd, SubclassProc pfnSubclass, UIntPtr uIdSubclass);
+
+    [DllImport("comctl32.dll", SetLastError = true)]
+    private static extern IntPtr DefSubclassProc(IntPtr hWnd, uint uMsg, IntPtr wParam, IntPtr lParam);
+
     [DllImport("user32.dll")]
-    private static extern int ShowCursor(bool bShow);
+    private static extern bool EnumChildWindows(IntPtr hWndParent, EnumWindowsProc lpEnumFunc, IntPtr lParam);
+
+    [DllImport("user32.dll")]
+    private static extern IntPtr SetCursor(IntPtr hCursor);
+
+    [DllImport("user32.dll")]
+    private static extern IntPtr LoadCursor(IntPtr hInstance, IntPtr lpCursorName);
+
+    [DllImport("user32.dll")]
+    private static extern bool PostMessage(IntPtr hWnd, uint msg, IntPtr wParam, IntPtr lParam);
 
     [DllImport("user32.dll")]
     private static extern bool GetCursorPos(out POINT lpPoint);
+
+    private void InstallCursorSubclass(IntPtr rootHwnd)
+    {
+        if (rootHwnd == IntPtr.Zero) return;
+        _cursorSubclassProc ??= CursorSubclassWndProc;
+
+        void Hook(IntPtr h)
+        {
+            if (h == IntPtr.Zero || _cursorSubclassedHwnds.Contains(h)) return;
+            if (SetWindowSubclass(h, _cursorSubclassProc!, (UIntPtr)1, UIntPtr.Zero))
+                _cursorSubclassedHwnds.Add(h);
+        }
+
+        Hook(rootHwnd);
+        // WinUI 3 InputPointerSource lives on a child DesktopChildSiteBridge HWND — hook child HWNDs too.
+        EnumChildWindows(rootHwnd, (child, _) => { Hook(child); return true; }, IntPtr.Zero);
+    }
+
+    private void RemoveCursorSubclass()
+    {
+        if (_cursorSubclassProc is null) return;
+        foreach (var h in _cursorSubclassedHwnds)
+        {
+            try { RemoveWindowSubclass(h, _cursorSubclassProc, (UIntPtr)1); } catch { }
+        }
+        _cursorSubclassedHwnds.Clear();
+        _cursorSubclassProc = null;
+    }
+
+    private IntPtr CursorSubclassWndProc(IntPtr hWnd, uint uMsg, IntPtr wParam, IntPtr lParam, UIntPtr uIdSubclass, UIntPtr dwRefData)
+    {
+        if (uMsg == 0x0020 /* WM_SETCURSOR */ && _cursorHidden)
+        {
+            int hitTest = (int)(lParam.ToInt64() & 0xFFFF);
+            if (hitTest == 1 /* HTCLIENT */)
+            {
+                SetCursor(IntPtr.Zero);
+                return (IntPtr)1;
+            }
+        }
+        return DefSubclassProc(hWnd, uMsg, wParam, lParam);
+    }
 
     private void TryHideCursor()
     {
@@ -6387,6 +6453,7 @@ public sealed partial class MainWindow : Window
             return;
 
         var hwnd = WinRT.Interop.WindowNative.GetWindowHandle(this);
+        InstallCursorSubclass(hwnd); // ensure any lazily created WinUI child HWND is hooked
         if (!GetCursorPos(out var cur) || !GetWindowRect(hwnd, out var wr))
             return;
 
@@ -6397,7 +6464,9 @@ public sealed partial class MainWindow : Window
         if (!_cursorHidden)
         {
             _cursorHidden = true;
-            ShowCursor(false);
+            SetCursor(IntPtr.Zero);
+            foreach (var h in _cursorSubclassedHwnds)
+                PostMessage(h, 0x0020 /* WM_SETCURSOR */, h, (IntPtr)1);
         }
     }
 
@@ -6407,7 +6476,9 @@ public sealed partial class MainWindow : Window
         if (_cursorHidden)
         {
             _cursorHidden = false;
-            ShowCursor(true);
+            SetCursor(LoadCursor(IntPtr.Zero, (IntPtr)32512 /* IDC_ARROW */));
+            foreach (var h in _cursorSubclassedHwnds)
+                PostMessage(h, 0x0020 /* WM_SETCURSOR */, h, (IntPtr)1);
         }
     }
 
@@ -7920,8 +7991,18 @@ public sealed partial class MainWindow : Window
         UpdateVisibleAnnotations(ActivePositionUs);
     }
 
-    private void OnAnnotationDoneClick(object sender, RoutedEventArgs e) =>
+    private void OnAnnotationDoneClick(object sender, RoutedEventArgs e)
+    {
+        if (_annotatingExistingMarker is null && _pendingAnnotations.Count > 0)
+        {
+            // Commit drawn annotations immediately into a new marker so pressing "Done" never loses work.
+            string note = MarkerNoteInput.Text.Trim();
+            MarkerNoteInput.Text = "";
+            AddMarker(_selectedMarkerColor, note, withHud: true);
+            return;
+        }
         ExitAnnotationMode(clearPending: false);
+    }
 
     private Rect GetVideoFrameDisplayRect()
     {
@@ -8171,8 +8252,19 @@ public sealed partial class MainWindow : Window
             {
                 Id = m.Id,
                 TimeUs = m.TimeUs,
+                DurationUs = m.DurationUs,
                 Color = m.Color,
                 Note = m.Note,
+                Annotations = m.Annotations?.Select(a => new MarkerAnnotation
+                {
+                    Shape = a.Shape,
+                    X = a.X,
+                    Y = a.Y,
+                    W = a.W,
+                    H = a.H,
+                    Thickness = a.Thickness,
+                    Color = a.Color,
+                }).ToList() ?? new List<MarkerAnnotation>(),
                 CreatedAt = m.CreatedAt,
             }).ToList(),
         };
@@ -8694,6 +8786,7 @@ public sealed partial class MainWindow : Window
     {
         _closing = true;
         RestoreCursor();
+        RemoveCursorSubclass();
         _shuttleTimer.Stop();
         if (_settings.SaveProjectorsOnExit)
         {

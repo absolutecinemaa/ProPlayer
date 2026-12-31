@@ -190,15 +190,16 @@ public static class MarkerStore
                 continue;
             string title = lines[i][(tab + 1)..].Trim();
             var color = MarkerColor.Blue;
+            long durationUs = 0;
             var annotations = new List<MarkerAnnotation>();
 
-            // Extract optional trailing ProPlayer metadata suffix: "... [pp:c=Red;r(...);e(...)]"
+            // Extract optional trailing ProPlayer metadata suffix: "... [pp:c=Red;d=4000000;r(...);e(...)]"
             int ppIdx = title.LastIndexOf("[pp:", StringComparison.Ordinal);
             if (ppIdx >= 0 && title.EndsWith("]", StringComparison.Ordinal))
             {
                 string metaBody = title[(ppIdx + 4)..^1];
                 title = title[..ppIdx].Trim();
-                ParseCompactMetadata(metaBody, ref color, annotations);
+                ParseCompactMetadata(metaBody, ref color, ref durationUs, annotations);
             }
             else if (title.StartsWith("[", StringComparison.Ordinal))
             {
@@ -212,6 +213,7 @@ public static class MarkerStore
             target.Markers.Add(new Marker
             {
                 TimeUs = Math.Max(0, startUs),
+                DurationUs = Math.Max(0, durationUs),
                 Color = color,
                 Note = title,
                 Annotations = annotations,
@@ -244,7 +246,7 @@ public static class MarkerStore
         return sb.ToString();
     }
 
-    private static void ParseCompactMetadata(string body, ref MarkerColor color, List<MarkerAnnotation> annotations)
+    private static void ParseCompactMetadata(string body, ref MarkerColor color, ref long durationUs, List<MarkerAnnotation> annotations)
     {
         foreach (string token in body.Split(';', StringSplitOptions.RemoveEmptyEntries))
         {
@@ -252,6 +254,11 @@ public static class MarkerStore
                 Enum.TryParse<MarkerColor>(token[2..], ignoreCase: true, out var c))
             {
                 color = c;
+            }
+            else if (token.StartsWith("d=", StringComparison.Ordinal) &&
+                     long.TryParse(token[2..], NumberStyles.Integer, CultureInfo.InvariantCulture, out long d) && d > 0)
+            {
+                durationUs = d;
             }
             else if ((token.StartsWith("r(", StringComparison.Ordinal) || token.StartsWith("e(", StringComparison.Ordinal)) &&
                      token.EndsWith(")", StringComparison.Ordinal))
