@@ -17,13 +17,38 @@ public enum MarkerColor
     White,
 }
 
-/// <summary>A single marker on a media file's timeline.</summary>
+/// <summary>Geometric shape drawn on the video frame for a marker.</summary>
+public enum AnnotationShape
+{
+    Rect = 0,
+    Ellipse = 1,
+}
+
+/// <summary>Single normalized (0..1) on-screen annotation attached to a marker.</summary>
+public sealed class MarkerAnnotation
+{
+    [System.Text.Json.Serialization.JsonConverter(typeof(System.Text.Json.Serialization.JsonStringEnumConverter))]
+    public AnnotationShape Shape { get; set; } = AnnotationShape.Rect;
+    public float X { get; set; }
+    public float Y { get; set; }
+    public float W { get; set; }
+    public float H { get; set; }
+    /// <summary>Stroke thickness preset: 1 = thin, 2 = medium (default), 3 = thick.</summary>
+    public int Thickness { get; set; } = 2;
+    [System.Text.Json.Serialization.JsonConverter(typeof(System.Text.Json.Serialization.JsonStringEnumConverter))]
+    public MarkerColor Color { get; set; } = MarkerColor.Red;
+}
+
+/// <summary>A single marker on a media file's timeline (point or duration range).</summary>
 public sealed class Marker
 {
     public string Id { get; set; } = Guid.NewGuid().ToString("N");
     public long TimeUs { get; set; }
+    /// <summary>Duration in microseconds (0 = single-frame point marker; &gt;0 = range marker).</summary>
+    public long DurationUs { get; set; }
     [System.Text.Json.Serialization.JsonConverter(typeof(System.Text.Json.Serialization.JsonStringEnumConverter))] public MarkerColor Color { get; set; }
     public string Note { get; set; } = "";
+    public List<MarkerAnnotation> Annotations { get; set; } = new();
     public DateTime CreatedAt { get; set; } = DateTime.Now;
 }
 
@@ -145,6 +170,8 @@ public static class MarkerStore
             if (marker is null) continue;
             if (string.IsNullOrEmpty(marker.Id)) marker.Id = Guid.NewGuid().ToString("N");
             marker.Note ??= "";
+            if (marker.DurationUs < 0) marker.DurationUs = 0;
+            marker.Annotations ??= new List<MarkerAnnotation>();
             markers.Add(marker);
         }
         file.Markers = markers;
@@ -163,7 +190,17 @@ public static class MarkerStore
                 continue;
             string title = lines[i][(tab + 1)..].Trim();
             var color = MarkerColor.Blue;
-            if (title.StartsWith("[", StringComparison.Ordinal))
+            var annotations = new List<MarkerAnnotation>();
+
+            // Extract optional trailing ProPlayer metadata suffix: "... [pp:c=Red;r(...);e(...)]"
+            int ppIdx = title.LastIndexOf("[pp:", StringComparison.Ordinal);
+            if (ppIdx >= 0 && title.EndsWith("]", StringComparison.Ordinal))
+            {
+                string metaBody = title[(ppIdx + 4)..^1];
+                title = title[..ppIdx].Trim();
+                ParseCompactMetadata(metaBody, ref color, annotations);
+            }
+            else if (title.StartsWith("[", StringComparison.Ordinal))
             {
                 int close = title.IndexOf(']');
                 if (close > 1 && Enum.TryParse<MarkerColor>(title[1..close], ignoreCase: true, out var parsedColor))
@@ -177,9 +214,73 @@ public static class MarkerStore
                 TimeUs = Math.Max(0, startUs),
                 Color = color,
                 Note = title,
+                Annotations = annotations,
             });
         }
         return target;
+    }
+
+    public static string EncodeCompactMetadata(Marker m)
+    {
+        var sb = new StringBuilder();
+        sb.Append("[pp:c=").Append(m.Color);
+        if (m.DurationUs > 0)
+            sb.Append(";d=").Append(m.DurationUs.ToString(CultureInfo.InvariantCulture));
+        if (m.Annotations is { Count: > 0 })
+        {
+            foreach (var a in m.Annotations)
+            {
+                sb.Append(';').Append(a.Shape == AnnotationShape.Ellipse ? 'e' : 'r').Append('(')
+                  .Append(a.X.ToString("0.###", CultureInfo.InvariantCulture)).Append(',')
+                  .Append(a.Y.ToString("0.###", CultureInfo.InvariantCulture)).Append(',')
+                  .Append(a.W.ToString("0.###", CultureInfo.InvariantCulture)).Append(',')
+                  .Append(a.H.ToString("0.###", CultureInfo.InvariantCulture)).Append(',')
+                  .Append(Math.Clamp(a.Thickness, 1, 3)).Append(',')
+                  .Append(a.Color)
+                  .Append(')');
+            }
+        }
+        sb.Append(']');
+        return sb.ToString();
+    }
+
+    private static void ParseCompactMetadata(string body, ref MarkerColor color, List<MarkerAnnotation> annotations)
+    {
+        foreach (string token in body.Split(';', StringSplitOptions.RemoveEmptyEntries))
+        {
+            if (token.StartsWith("c=", StringComparison.Ordinal) &&
+                Enum.TryParse<MarkerColor>(token[2..], ignoreCase: true, out var c))
+            {
+                color = c;
+            }
+            else if ((token.StartsWith("r(", StringComparison.Ordinal) || token.StartsWith("e(", StringComparison.Ordinal)) &&
+                     token.EndsWith(")", StringComparison.Ordinal))
+            {
+                var shape = token[0] == 'e' ? AnnotationShape.Ellipse : AnnotationShape.Rect;
+                var parts = token[2..^1].Split(',');
+                if (parts.Length >= 5 &&
+                    float.TryParse(parts[0], NumberStyles.Float, CultureInfo.InvariantCulture, out float x) &&
+                    float.TryParse(parts[1], NumberStyles.Float, CultureInfo.InvariantCulture, out float y) &&
+                    float.TryParse(parts[2], NumberStyles.Float, CultureInfo.InvariantCulture, out float w) &&
+                    float.TryParse(parts[3], NumberStyles.Float, CultureInfo.InvariantCulture, out float h) &&
+                    int.TryParse(parts[4], NumberStyles.Integer, CultureInfo.InvariantCulture, out int t))
+                {
+                    var ac = color;
+                    if (parts.Length >= 6 && Enum.TryParse<MarkerColor>(parts[5], ignoreCase: true, out var parsedAc))
+                        ac = parsedAc;
+                    annotations.Add(new MarkerAnnotation
+                    {
+                        Shape = shape,
+                        X = Math.Clamp(x, 0f, 1f),
+                        Y = Math.Clamp(y, 0f, 1f),
+                        W = Math.Clamp(w, 0.002f, 1f),
+                        H = Math.Clamp(h, 0.002f, 1f),
+                        Thickness = Math.Clamp(t, 1, 3),
+                        Color = ac,
+                    });
+                }
+            }
+        }
     }
 
     /// <summary>
@@ -213,11 +314,15 @@ public static class MarkerStore
                 {
                     var m = file.Markers[i];
                     long startUs = Math.Max(0, m.TimeUs);
-                    long endUs = (i + 1 < file.Markers.Count)
-                        ? Math.Max(startUs + 1_000_000, file.Markers[i + 1].TimeUs)
-                        : Math.Max(startUs + 1_000_000, durationUs);
+                    long endUs = m.DurationUs > 0
+                        ? startUs + m.DurationUs
+                        : (i + 1 < file.Markers.Count
+                            ? Math.Max(startUs + 1_000_000, file.Markers[i + 1].TimeUs)
+                            : Math.Max(startUs + 1_000_000, durationUs));
                     string cleanNote = (m.Note ?? "").Replace('\r', ' ').Replace('\n', ' ').Replace('\t', ' ').Trim();
-                    string title = string.IsNullOrEmpty(cleanNote) ? $"[{m.Color}]" : $"[{m.Color}] {cleanNote}";
+                    // Put user's clean text first for NLEs (Resolve/Premiere/VLC), compact ProPlayer metadata at the very end.
+                    string suffix = EncodeCompactMetadata(m);
+                    string title = string.IsNullOrEmpty(cleanNote) ? suffix : $"{cleanNote} {suffix}";
                     chSb.Append(startUs.ToString(CultureInfo.InvariantCulture))
                         .Append('\t')
                         .Append(endUs.ToString(CultureInfo.InvariantCulture))

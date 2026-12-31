@@ -140,6 +140,23 @@
                 VerticalAlignment="Center"
                 IsHitTestVisible="False" />
 
+        <Canvas x:Name="MarkerRangeCanvas"
+                Height="30"
+                HorizontalAlignment="Stretch"
+                VerticalAlignment="Center"
+                IsHitTestVisible="False" />
+
+        <Border x:Name="InOutRangeBar"
+                Height="7"
+                CornerRadius="3.5"
+                Background="#F5C542"
+                HorizontalAlignment="Left"
+                VerticalAlignment="Center"
+                Width="0"
+                Opacity="0"
+                Visibility="Collapsed"
+                IsHitTestVisible="False" />
+
         <Canvas x:Name="MarkerGlowCanvas"
                 Height="30"
                 HorizontalAlignment="Stretch"

@@ -64,7 +64,7 @@ public sealed partial class AudioWaveformView : UserControl
     private const double RevealDurationSec = 0.44;
     private DispatcherQueueTimer? _resizeTimer;
 
-    private readonly record struct WaveformMarker(double TimeSeconds, byte R, byte G, byte B);
+    private readonly record struct WaveformMarker(double TimeSeconds, double DurationSeconds, byte R, byte G, byte B);
     private WaveformMarker[] _markers = Array.Empty<WaveformMarker>();
 
     private bool _isScrubbing;
@@ -168,7 +168,7 @@ public sealed partial class AudioWaveformView : UserControl
         {
             var m = markers[i];
             var (r, g, b) = MarkerRgb(m.Color);
-            arr[i] = new WaveformMarker(m.TimeUs / 1_000_000.0, r, g, b);
+            arr[i] = new WaveformMarker(m.TimeUs / 1_000_000.0, Math.Max(0.0, m.DurationUs / 1_000_000.0), r, g, b);
         }
         _markers = arr;
         _dirty = true;
@@ -759,6 +759,43 @@ public sealed partial class AudioWaveformView : UserControl
             {
                 var mk = _markers[i];
                 double mx = centerX + (mk.TimeSeconds - pos) * pxPerSec;
+                double mxEnd = mk.DurationSeconds > 0.0 ? centerX + (mk.TimeSeconds + mk.DurationSeconds - pos) * pxPerSec : mx;
+                if (mxEnd < -dotR - 2 || mx >= w + dotR + 2) continue;
+
+                // Soft tinted span fill for duration markers.
+                if (mk.DurationSeconds > 0.0 && mxEnd > mx + 1.0)
+                {
+                    int rx0 = Math.Max(0, (int)Math.Floor(mx));
+                    int rx1 = Math.Min(w, (int)Math.Ceiling(mxEnd));
+                    for (int y = lineTop; y < lineBot; y++)
+                    {
+                        int row = y * w;
+                        for (int x = rx0; x < rx1; x++)
+                        {
+                            float fade = fadeLut[x];
+                            if (fade <= 0.01f) continue;
+                            pixels32[row + x] = AlphaBlendOver(pixels32[row + x], mk.R, mk.G, mk.B, 46, fade);
+                        }
+                    }
+                    // End boundary tick
+                    if (mxEnd >= 0 && mxEnd < w)
+                    {
+                        int ex = (int)Math.Round(mxEnd);
+                        int ex0 = Math.Max(0, ex - halfLine);
+                        int ex1 = Math.Min(w, ex0 + lineW);
+                        for (int y = lineTop; y < lineBot; y++)
+                        {
+                            int row = y * w;
+                            for (int x = ex0; x < ex1; x++)
+                            {
+                                float fade = fadeLut[x];
+                                if (fade <= 0.01f) continue;
+                                pixels32[row + x] = AlphaBlendOver(pixels32[row + x], mk.R, mk.G, mk.B, 145, fade);
+                            }
+                        }
+                    }
+                }
+
                 if (mx < -dotR - 2 || mx >= w + dotR + 2) continue;
 
                 int ix = (int)Math.Round(mx);

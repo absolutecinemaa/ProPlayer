@@ -262,6 +262,21 @@ public sealed partial class MainWindow : Window
     private bool _markersDirtyForEmbed;
     private bool _embeddingInProgress;
     private bool _captionButtonsVisible = true;
+
+    // I/O range selection for rapid duration markers
+    private long? _inPointUs;
+    private long? _outPointUs;
+
+    // On-screen marker annotations (Rect / Ellipse in normalized 0..1 video frame coords)
+    private bool _annotationMode;
+    private AnnotationShape _annotationShape = AnnotationShape.Rect;
+    private int _annotationThickness = 2; // 1=thin, 2=medium (default), 3=thick
+    private readonly List<MarkerAnnotation> _pendingAnnotations = new();
+    private Marker? _annotatingExistingMarker;
+    private bool _isDrawingAnnotation;
+    private Point _drawStartNorm;
+    private MarkerAnnotation? _liveDraftAnnotation;
+    private string _lastAnnotationRenderKey = "";
     private Visual? _drawerVisual;
     private Visual? _playButtonVisual;
     private bool _playButtonHovered;
@@ -842,6 +857,9 @@ public sealed partial class MainWindow : Window
             Canvas.SetLeft(TitleTextClone, _marqueeCycleWidth - _marqueeOffset);
         }
 
+        if (_mediaOpen && !_isPhoto && _inPointUs.HasValue)
+            Timeline.TickInOutPulse(now);
+
         if (_mediaOpen && !_isPhoto && _player is not null && !_player.Info.HasVideo)
             WaveformView.TickAnimation(dt);
         if (_mediaOpen && !_isPhoto && VideoWaveformBox.Visibility == Visibility.Visible)
@@ -919,6 +937,7 @@ public sealed partial class MainWindow : Window
             Timeline.BufferedSeconds = dur / 1_000_000.0;
             SyncPlaybackBufferingIndicator(false);
             SubtitleBox.Visibility = Visibility.Collapsed;
+            UpdateVisibleAnnotations(pos);
         }
         else if (_player is not null)
         {
@@ -973,6 +992,8 @@ public sealed partial class MainWindow : Window
                 WaveformView.SetPosition(pos / 1_000_000.0);
             if (!_isPhoto && VideoWaveformBox.Visibility == Visibility.Visible)
                 VideoWaveformView.SetPosition(pos / 1_000_000.0);
+            if (!_isPhoto && _player.Info.HasVideo)
+                UpdateVisibleAnnotations(pos);
         }
 
         _renderer?.Render();
@@ -1480,6 +1501,8 @@ public sealed partial class MainWindow : Window
             return;
         }
         _markersDirtyForEmbed = false;
+        ClearInOutRange();
+        ExitAnnotationMode(clearPending: true);
 
         if (BrawSupport.IsBraw(path))
         {
@@ -4052,6 +4075,12 @@ public sealed partial class MainWindow : Window
                 PauseForMarkerEditing();
                 _selectedMarkerColor = c;
                 UpdateSelectedMarkerColorUi();
+                if (_inPointUs.HasValue)
+                {
+                    string note = MarkerNoteInput.Text.Trim();
+                    MarkerNoteInput.Text = "";
+                    AddMarker(c, note, withHud: true);
+                }
             };
             _markerColorButtons.Add((c, btn));
             DrawerMarkerAddBar.Children.Add(btn);
@@ -4113,27 +4142,162 @@ public sealed partial class MainWindow : Window
     private void AddMarker(MarkerColor color, string note, bool withHud = false)
     {
         if (!HasActiveMedia || _markersPath is null || _isPhoto) return;
-        long timeUs = (long)Math.Max(0, ActivePositionUs);
-        _markers.Markers.Add(new Marker { TimeUs = timeUs, Color = color, Note = note ?? "" });
+
+        long timeUs;
+        long durationUs = 0;
+        if (_inPointUs.HasValue)
+        {
+            PauseForMarkerEditing();
+            long inUs = _inPointUs.Value;
+            long outUs = _outPointUs ?? (long)Math.Max(0, ActivePositionUs);
+            if (outUs < inUs) (inUs, outUs) = (outUs, inUs);
+            timeUs = inUs;
+            durationUs = Math.Max(0, outUs - inUs);
+            ClearInOutRange();
+        }
+        else
+        {
+            timeUs = (long)Math.Max(0, ActivePositionUs);
+        }
+
+        var annots = _pendingAnnotations.Select(a => new MarkerAnnotation
+        {
+            Shape = a.Shape,
+            X = a.X,
+            Y = a.Y,
+            W = a.W,
+            H = a.H,
+            Thickness = a.Thickness,
+            Color = a.Color,
+        }).ToList();
+
+        if (_annotationMode || _pendingAnnotations.Count > 0)
+            ExitAnnotationMode(clearPending: true);
+
+        _markers.Markers.Add(new Marker
+        {
+            TimeUs = timeUs,
+            DurationUs = durationUs,
+            Color = color,
+            Note = note ?? "",
+            Annotations = annots,
+        });
         MarkerStore.Save(_markersPath, _markers);
         _markersDirtyForEmbed = true;
         SyncTimelineMarkers();
         if (_drawerOpen && _drawerTab == DrawerTab.Markers)
             PopulateDrawerMarkers();
-        ShowToast(Loc.T("drawer.marker_added", FormatClock(timeUs), ColorName(color)));
-        if (withHud) ShowHud(MarkerGlyph, FormatClock(timeUs));
+        _lastAnnotationRenderKey = "";
+        UpdateVisibleAnnotations(ActivePositionUs);
+        string clockLabel = durationUs > 0
+            ? $"{FormatClock(timeUs)} → {FormatClock(timeUs + durationUs)}"
+            : FormatClock(timeUs);
+        ShowToast(Loc.T("drawer.marker_added", clockLabel, ColorName(color)));
+        if (withHud) ShowHud(MarkerGlyph, clockLabel);
     }
 
-    private void SaveMarkerNote(Marker marker, string newNote)
+    private void SaveMarkerNote(Marker marker, string newNote) =>
+        SaveMarkerEdits(marker, newNote, null, null);
+
+    private void SaveMarkerEdits(Marker marker, string newNote, string? startText, string? endText)
     {
         if (_markersPath is null) return;
+
+        long newStartUs = marker.TimeUs;
+        long newDurationUs = marker.DurationUs;
+
+        if (startText is not null)
+        {
+            if (!TryParseMarkerTimeUs(startText, out long parsedStart))
+            {
+                ShowToast(Loc.CurrentLanguage == "ru" ? "Неверный формат времени начала (мм:сс)" : "Invalid start time (mm:ss)");
+                return;
+            }
+            double maxDur = ActiveDurationUs;
+            if (maxDur > 0 && parsedStart > maxDur) parsedStart = (long)maxDur;
+            newStartUs = Math.Max(0, parsedStart);
+        }
+
+        if (endText is not null)
+        {
+            string trimmedEnd = endText.Trim();
+            if (string.IsNullOrEmpty(trimmedEnd))
+            {
+                newDurationUs = 0;
+            }
+            else
+            {
+                if (!TryParseMarkerTimeUs(trimmedEnd, out long parsedEnd))
+                {
+                    ShowToast(Loc.CurrentLanguage == "ru" ? "Неверный формат времени конца (мм:сс)" : "Invalid end time (mm:ss)");
+                    return;
+                }
+                if (parsedEnd <= newStartUs)
+                {
+                    ShowToast(Loc.CurrentLanguage == "ru" ? "Время конца должно быть больше начала" : "End time must be greater than start time");
+                    return;
+                }
+                double maxDur = ActiveDurationUs;
+                if (maxDur > 0 && parsedEnd > maxDur) parsedEnd = (long)maxDur;
+                newDurationUs = Math.Max(0, parsedEnd - newStartUs);
+            }
+        }
+
+        marker.TimeUs = newStartUs;
+        marker.DurationUs = newDurationUs;
         marker.Note = (newNote ?? "").Trim();
         _editingMarkerId = null;
         MarkerStore.Save(_markersPath, _markers);
         _markersDirtyForEmbed = true;
         SyncTimelineMarkers();
         PopulateDrawerMarkers();
+        _lastAnnotationRenderKey = "";
+        UpdateVisibleAnnotations(ActivePositionUs);
         Root.Focus(FocusState.Programmatic);
+    }
+
+    private static string FormatMarkerEditTime(long us)
+    {
+        if (us < 0) us = 0;
+        var ts = TimeSpan.FromMilliseconds(us / 1000.0);
+        if (ts.TotalHours >= 1.0)
+            return $"{(int)ts.TotalHours:00}:{ts.Minutes:00}:{ts.Seconds:00}.{ts.Milliseconds / 10:00}";
+        return $"{ts.Minutes:00}:{ts.Seconds:00}.{ts.Milliseconds / 10:00}";
+    }
+
+    private static bool TryParseMarkerTimeUs(string raw, out long us)
+    {
+        us = 0;
+        if (string.IsNullOrWhiteSpace(raw)) return false;
+        string s = raw.Trim().Replace(',', '.');
+        var parts = s.Split(':');
+        if (parts.Length is < 1 or > 3) return false;
+
+        double totalSec = 0;
+        if (parts.Length == 1)
+        {
+            if (!double.TryParse(parts[0], System.Globalization.NumberStyles.Float, System.Globalization.CultureInfo.InvariantCulture, out totalSec))
+                return false;
+        }
+        else if (parts.Length == 2)
+        {
+            if (!int.TryParse(parts[0], out int mins) || mins < 0) return false;
+            if (!double.TryParse(parts[1], System.Globalization.NumberStyles.Float, System.Globalization.CultureInfo.InvariantCulture, out double secs) || secs < 0)
+                return false;
+            totalSec = mins * 60.0 + secs;
+        }
+        else
+        {
+            if (!int.TryParse(parts[0], out int hrs) || hrs < 0) return false;
+            if (!int.TryParse(parts[1], out int mins) || mins < 0) return false;
+            if (!double.TryParse(parts[2], System.Globalization.NumberStyles.Float, System.Globalization.CultureInfo.InvariantCulture, out double secs) || secs < 0)
+                return false;
+            totalSec = hrs * 3600.0 + mins * 60.0 + secs;
+        }
+
+        if (!double.IsFinite(totalSec) || totalSec < 0) return false;
+        us = (long)Math.Round(totalSec * 1_000_000.0);
+        return true;
     }
 
     private void DeleteMarker(Marker marker)
@@ -4927,15 +5091,28 @@ public sealed partial class MainWindow : Window
             });
             var markerTime = new TextBlock
             {
-                Text = FormatClock(m.TimeUs),
+                Text = m.DurationUs > 0
+                    ? $"{FormatClock(m.TimeUs)} → {FormatClock(m.TimeUs + m.DurationUs)}"
+                    : FormatClock(m.TimeUs),
                 FontFamily = new FontFamily("Segoe UI Variable Text, Segoe UI"),
-                FontSize = 12.5,
+                FontSize = 12,
                 FontWeight = FontWeights.SemiBold,
                 Foreground = playerTextBrush,
                 VerticalAlignment = VerticalAlignment.Center,
             };
             Typography.SetNumeralAlignment(markerTime, FontNumeralAlignment.Tabular);
             inner.Children.Add(markerTime);
+
+            if (m.Annotations is { Count: > 0 })
+            {
+                inner.Children.Add(new FontIcon
+                {
+                    Glyph = "\uE70F",
+                    FontSize = 10,
+                    Foreground = new SolidColorBrush(ColorOf(m.Color)),
+                    VerticalAlignment = VerticalAlignment.Center,
+                });
+            }
 
             if (string.IsNullOrWhiteSpace(m.Note) && !isEditing)
             {
@@ -4991,6 +5168,58 @@ public sealed partial class MainWindow : Window
 
             if (isEditing)
             {
+                var selBrush = new SolidColorBrush(Color.FromArgb(0xFF, 0x47, 0x55, 0x69));
+                var timeRow = new Grid { ColumnSpacing = 6, Margin = new Thickness(4, 2, 2, 0) };
+                timeRow.ColumnDefinitions.Add(new ColumnDefinition { Width = new GridLength(1, GridUnitType.Star) });
+                timeRow.ColumnDefinitions.Add(new ColumnDefinition { Width = GridLength.Auto });
+                timeRow.ColumnDefinitions.Add(new ColumnDefinition { Width = new GridLength(1, GridUnitType.Star) });
+
+                var startBox = new TextBox
+                {
+                    Text = FormatMarkerEditTime(m.TimeUs),
+                    PlaceholderText = Loc.CurrentLanguage == "ru" ? "Начало" : "Start",
+                    FontSize = 11.5,
+                    CornerRadius = new CornerRadius(7),
+                    Padding = new Thickness(7, 4, 7, 4),
+                    MinHeight = 28,
+                    Background = new SolidColorBrush(Color.FromArgb(0x20, 0xFF, 0xFF, 0xFF)),
+                    BorderBrush = new SolidColorBrush(Color.FromArgb(0x28, 0xFF, 0xFF, 0xFF)),
+                    Foreground = playerTextBrush,
+                    SelectionHighlightColor = selBrush,
+                };
+                ApplyMonochromeResources(startBox.Resources);
+
+                var arrowSep = new TextBlock
+                {
+                    Text = "→",
+                    FontSize = 12,
+                    Foreground = dimBrush,
+                    VerticalAlignment = VerticalAlignment.Center,
+                };
+
+                var endBox = new TextBox
+                {
+                    Text = m.DurationUs > 0 ? FormatMarkerEditTime(m.TimeUs + m.DurationUs) : "",
+                    PlaceholderText = Loc.CurrentLanguage == "ru" ? "Конец (опц.)" : "End (opt.)",
+                    FontSize = 11.5,
+                    CornerRadius = new CornerRadius(7),
+                    Padding = new Thickness(7, 4, 7, 4),
+                    MinHeight = 28,
+                    Background = new SolidColorBrush(Color.FromArgb(0x20, 0xFF, 0xFF, 0xFF)),
+                    BorderBrush = new SolidColorBrush(Color.FromArgb(0x28, 0xFF, 0xFF, 0xFF)),
+                    Foreground = playerTextBrush,
+                    SelectionHighlightColor = selBrush,
+                };
+                ApplyMonochromeResources(endBox.Resources);
+
+                Grid.SetColumn(startBox, 0);
+                Grid.SetColumn(arrowSep, 1);
+                Grid.SetColumn(endBox, 2);
+                timeRow.Children.Add(startBox);
+                timeRow.Children.Add(arrowSep);
+                timeRow.Children.Add(endBox);
+                cardStack.Children.Add(timeRow);
+
                 var editBox = new TextBox
                 {
                     Text = m.Note ?? "",
@@ -5006,6 +5235,7 @@ public sealed partial class MainWindow : Window
                     Background = new SolidColorBrush(Color.FromArgb(0x20, 0xFF, 0xFF, 0xFF)),
                     BorderBrush = new SolidColorBrush(Color.FromArgb(0x28, 0xFF, 0xFF, 0xFF)),
                     Foreground = playerTextBrush,
+                    SelectionHighlightColor = selBrush,
                     Margin = new Thickness(4, 0, 2, 0),
                 };
                 ScrollViewer.SetVerticalScrollBarVisibility(editBox, ScrollBarVisibility.Auto);
@@ -5018,7 +5248,7 @@ public sealed partial class MainWindow : Window
                             .HasFlag(Windows.UI.Core.CoreVirtualKeyStates.Down);
                         if (shift) return;
                         ke.Handled = true;
-                        SaveMarkerNote(m, editBox.Text);
+                        SaveMarkerEdits(m, editBox.Text, startBox.Text, endBox.Text);
                     }
                 };
                 editBox.Loaded += (_, _) =>
@@ -5034,6 +5264,20 @@ public sealed partial class MainWindow : Window
                     HorizontalAlignment = HorizontalAlignment.Right,
                     Margin = new Thickness(0, 2, 2, 0),
                 };
+                if (ActiveHasVideo)
+                {
+                    var drawEditBtn = new Button
+                    {
+                        Content = new FontIcon { Glyph = "\uE70F", FontSize = 11.5, Foreground = playerTextBrush },
+                        Style = tabBtnStyle,
+                        Background = SpeedPresetIdleBg,
+                        Padding = new Thickness(8, 4, 8, 4),
+                        CornerRadius = new CornerRadius(7),
+                    };
+                    ToolTipService.SetToolTip(drawEditBtn, Loc.CurrentLanguage == "ru" ? "Изменить выделение на экране" : "Edit on-screen shapes");
+                    drawEditBtn.Click += (_, _) => EnterAnnotationModeForMarker(m);
+                    btnRow.Children.Add(drawEditBtn);
+                }
                 var saveBtn = new Button
                 {
                     Content = Loc.T("app.save"),
@@ -5045,7 +5289,7 @@ public sealed partial class MainWindow : Window
                     FontWeight = FontWeights.SemiBold,
                     CornerRadius = new CornerRadius(7),
                 };
-                saveBtn.Click += (_, _) => SaveMarkerNote(m, editBox.Text);
+                saveBtn.Click += (_, _) => SaveMarkerEdits(m, editBox.Text, startBox.Text, endBox.Text);
 
                 var cancelBtn = new Button
                 {
@@ -6458,7 +6702,10 @@ public sealed partial class MainWindow : Window
                 ToggleMute(withHud: true);
                 break;
             case VirtualKey.I:
-                ToggleDrawer();
+                if (ctrl || _isPhoto || !HasActiveMedia)
+                    ToggleDrawer();
+                else
+                    SetInPoint();
                 break;
             case VirtualKey.B:
                 AddMarker(MarkerColor.Blue, withHud: true);
@@ -6549,7 +6796,11 @@ public sealed partial class MainWindow : Window
                 }
                 return;
             case VirtualKey.Escape:
-                if (_drawerOpen) CloseDrawer();
+                if (_annotationMode)
+                    ExitAnnotationMode(clearPending: false);
+                else if (_inPointUs.HasValue)
+                    ClearInOutRange(withHud: true);
+                else if (_drawerOpen) CloseDrawer();
                 else if (_fullscreen) ToggleFullscreen();
                 else HideThumbPreview();
                 break;
@@ -6560,8 +6811,12 @@ public sealed partial class MainWindow : Window
                 if (!_isPhoto) DoSeek(ActiveDurationUs);
                 break;
             case VirtualKey.O:
-                if (!ctrl) return;
-                OpenFileDialog();
+                if (ctrl)
+                    OpenFileDialog();
+                else if (!_isPhoto && HasActiveMedia)
+                    SetOutPoint();
+                else
+                    return;
                 break;
             default:
                 return;
@@ -7409,6 +7664,431 @@ public sealed partial class MainWindow : Window
             Close();
     }
 
+    // ====================== I/O range & on-screen annotations ======================
+
+    private void SetInPoint()
+    {
+        if (!HasActiveMedia || _isPhoto) return;
+        long posUs = (long)Math.Max(0, ActivePositionUs);
+        _inPointUs = posUs;
+        if (_outPointUs.HasValue && _outPointUs.Value < posUs)
+            _outPointUs = null;
+        Timeline.SetInOutRange(posUs / 1_000_000.0, _outPointUs.HasValue ? _outPointUs.Value / 1_000_000.0 : null);
+        ShowHud(MarkerGlyph, $"In  {FormatClock(posUs)}");
+    }
+
+    private void SetOutPoint()
+    {
+        if (!HasActiveMedia || _isPhoto) return;
+        long posUs = (long)Math.Max(0, ActivePositionUs);
+        if (!_inPointUs.HasValue)
+            _inPointUs = 0;
+        if (posUs < _inPointUs.Value)
+        {
+            _outPointUs = _inPointUs.Value;
+            _inPointUs = posUs;
+        }
+        else
+        {
+            _outPointUs = posUs;
+        }
+        Timeline.SetInOutRange(_inPointUs.Value / 1_000_000.0, _outPointUs.Value / 1_000_000.0);
+        ShowHud(MarkerGlyph, $"Out  {FormatClock(posUs)}");
+    }
+
+    private void ClearInOutRange(bool withHud = false)
+    {
+        if (!_inPointUs.HasValue && !_outPointUs.HasValue) return;
+        _inPointUs = null;
+        _outPointUs = null;
+        Timeline.SetInOutRange(null, null);
+        if (withHud) ShowHud(MarkerGlyph, Loc.CurrentLanguage == "ru" ? "I/O сброшено" : "I/O cleared");
+    }
+
+    private void OnAnnotationPencilClick(object sender, RoutedEventArgs e)
+    {
+        if (!HasActiveMedia || _isPhoto || !ActiveHasVideo) return;
+        if (_annotationMode)
+        {
+            ExitAnnotationMode(clearPending: false);
+            return;
+        }
+        PauseForMarkerEditing();
+        _annotatingExistingMarker = null;
+        _annotationMode = true;
+        AnnotationToolbar.Visibility = Visibility.Visible;
+        AnnotationCanvas.IsHitTestVisible = true;
+        UpdateAnnotationToolbarState();
+        _lastAnnotationRenderKey = "";
+        UpdateVisibleAnnotations(ActivePositionUs);
+    }
+
+    private void EnterAnnotationModeForMarker(Marker marker)
+    {
+        if (!HasActiveMedia || _isPhoto || !ActiveHasVideo) return;
+        PauseForMarkerEditing();
+        DoSeek(marker.TimeUs);
+        _annotatingExistingMarker = marker;
+        _pendingAnnotations.Clear();
+        if (marker.Annotations is not null)
+        {
+            foreach (var a in marker.Annotations)
+            {
+                _pendingAnnotations.Add(new MarkerAnnotation
+                {
+                    Shape = a.Shape,
+                    X = a.X,
+                    Y = a.Y,
+                    W = a.W,
+                    H = a.H,
+                    Thickness = a.Thickness,
+                    Color = a.Color,
+                });
+            }
+        }
+        _selectedMarkerColor = marker.Color;
+        UpdateSelectedMarkerColorUi();
+        _annotationMode = true;
+        AnnotationToolbar.Visibility = Visibility.Visible;
+        AnnotationCanvas.IsHitTestVisible = true;
+        UpdateAnnotationToolbarState();
+        _lastAnnotationRenderKey = "";
+        UpdateVisibleAnnotations(marker.TimeUs);
+    }
+
+    private void ExitAnnotationMode(bool clearPending)
+    {
+        if (_annotatingExistingMarker is not null && !clearPending && _markersPath is not null)
+        {
+            _annotatingExistingMarker.Annotations = _pendingAnnotations.Select(a => new MarkerAnnotation
+            {
+                Shape = a.Shape,
+                X = a.X,
+                Y = a.Y,
+                W = a.W,
+                H = a.H,
+                Thickness = a.Thickness,
+                Color = a.Color,
+            }).ToList();
+            MarkerStore.Save(_markersPath, _markers);
+            _markersDirtyForEmbed = true;
+            _annotatingExistingMarker = null;
+            _pendingAnnotations.Clear();
+            PopulateDrawerMarkers();
+        }
+        else
+        {
+            _annotatingExistingMarker = null;
+            if (clearPending) _pendingAnnotations.Clear();
+        }
+
+        _annotationMode = false;
+        _isDrawingAnnotation = false;
+        _liveDraftAnnotation = null;
+        AnnotationToolbar.Visibility = Visibility.Collapsed;
+        AnnotationCanvas.IsHitTestVisible = false;
+        UpdateAnnotationToolbarState();
+        _lastAnnotationRenderKey = "";
+        UpdateVisibleAnnotations(ActivePositionUs);
+    }
+
+    private void UpdateAnnotationToolbarState()
+    {
+        var activeBg = new SolidColorBrush(Color.FromArgb(0x38, 0xFF, 0xFF, 0xFF));
+        var activeBorder = new SolidColorBrush(Color.FromArgb(0x88, 0xF0, 0xF3, 0xF8));
+        var idleBg = TransparentBrush;
+        var idleBorder = TransparentBrush;
+
+        AnnotationRectBtn.Background = _annotationShape == AnnotationShape.Rect ? activeBg : idleBg;
+        AnnotationRectBtn.BorderBrush = _annotationShape == AnnotationShape.Rect ? activeBorder : idleBorder;
+        AnnotationEllipseBtn.Background = _annotationShape == AnnotationShape.Ellipse ? activeBg : idleBg;
+        AnnotationEllipseBtn.BorderBrush = _annotationShape == AnnotationShape.Ellipse ? activeBorder : idleBorder;
+
+        AnnotationThinBtn.Background = _annotationThickness == 1 ? activeBg : idleBg;
+        AnnotationThinBtn.BorderBrush = _annotationThickness == 1 ? activeBorder : idleBorder;
+        AnnotationMedBtn.Background = _annotationThickness == 2 ? activeBg : idleBg;
+        AnnotationMedBtn.BorderBrush = _annotationThickness == 2 ? activeBorder : idleBorder;
+        AnnotationThickBtn.Background = _annotationThickness == 3 ? activeBg : idleBg;
+        AnnotationThickBtn.BorderBrush = _annotationThickness == 3 ? activeBorder : idleBorder;
+
+        bool hasOrActive = _annotationMode || _pendingAnnotations.Count > 0;
+        AnnotationPencilButton.Background = hasOrActive
+            ? new SolidColorBrush(Color.FromArgb(0xFF, 0xF0, 0xF3, 0xF8))
+            : new SolidColorBrush(Color.FromArgb(0x18, 0xFF, 0xFF, 0xFF));
+        AnnotationPencilIcon.Foreground = hasOrActive
+            ? new SolidColorBrush(Color.FromArgb(0xFF, 0x0B, 0x0D, 0x12))
+            : GetBrush("PlayerText", Color.FromArgb(0xFF, 0xF4, 0xF6, 0xFA));
+    }
+
+    private void OnAnnotationRectClick(object sender, RoutedEventArgs e)
+    {
+        _annotationShape = AnnotationShape.Rect;
+        UpdateAnnotationToolbarState();
+    }
+
+    private void OnAnnotationEllipseClick(object sender, RoutedEventArgs e)
+    {
+        _annotationShape = AnnotationShape.Ellipse;
+        UpdateAnnotationToolbarState();
+    }
+
+    private void OnAnnotationThinClick(object sender, RoutedEventArgs e)
+    {
+        _annotationThickness = 1;
+        UpdateAnnotationToolbarState();
+    }
+
+    private void OnAnnotationMedClick(object sender, RoutedEventArgs e)
+    {
+        _annotationThickness = 2;
+        UpdateAnnotationToolbarState();
+    }
+
+    private void OnAnnotationThickClick(object sender, RoutedEventArgs e)
+    {
+        _annotationThickness = 3;
+        UpdateAnnotationToolbarState();
+    }
+
+    private void OnAnnotationUndoClick(object sender, RoutedEventArgs e)
+    {
+        if (_pendingAnnotations.Count > 0)
+        {
+            _pendingAnnotations.RemoveAt(_pendingAnnotations.Count - 1);
+            _lastAnnotationRenderKey = "";
+            UpdateVisibleAnnotations(ActivePositionUs);
+        }
+    }
+
+    private void OnAnnotationClearClick(object sender, RoutedEventArgs e)
+    {
+        _pendingAnnotations.Clear();
+        _liveDraftAnnotation = null;
+        _lastAnnotationRenderKey = "";
+        UpdateVisibleAnnotations(ActivePositionUs);
+    }
+
+    private void OnAnnotationDoneClick(object sender, RoutedEventArgs e) =>
+        ExitAnnotationMode(clearPending: false);
+
+    private Rect GetVideoFrameDisplayRect()
+    {
+        double vw = VideoPanel.ActualWidth;
+        double vh = VideoPanel.ActualHeight;
+        if (vw <= 0 || vh <= 0 || ActiveMediaInfo is not { Width: > 0, Height: > 0 } info)
+            return new Rect(0, 0, Math.Max(1, vw), Math.Max(1, vh));
+
+        double vidW = info.DisplayWidth;
+        double vidH = info.DisplayHeight;
+        double scale = Math.Min(vw / vidW, vh / vidH);
+        double zoom = _renderer?.Zoom ?? 1f;
+        double sx = Math.Max(1.0, VideoPanel.CompositionScaleX);
+        double sy = Math.Max(1.0, VideoPanel.CompositionScaleY);
+        double panX = (_renderer?.PanX ?? 0f) / sx;
+        double panY = (_renderer?.PanY ?? 0f) / sy;
+
+        double dw = Math.Max(1.0, vidW * scale * zoom);
+        double dh = Math.Max(1.0, vidH * scale * zoom);
+        double dx = (vw - dw) * 0.5 + panX;
+        double dy = (vh - dh) * 0.5 + panY;
+        return new Rect(dx, dy, dw, dh);
+    }
+
+    private void OnAnnotationPointerPressed(object sender, PointerRoutedEventArgs e)
+    {
+        if (!_annotationMode) return;
+        var pt = e.GetCurrentPoint(AnnotationCanvas);
+        if (!pt.Properties.IsLeftButtonPressed) return;
+
+        var rect = GetVideoFrameDisplayRect();
+        double nx = Math.Clamp((pt.Position.X - rect.X) / rect.Width, 0.0, 1.0);
+        double ny = Math.Clamp((pt.Position.Y - rect.Y) / rect.Height, 0.0, 1.0);
+
+        _isDrawingAnnotation = true;
+        _drawStartNorm = new Point(nx, ny);
+        _liveDraftAnnotation = new MarkerAnnotation
+        {
+            Shape = _annotationShape,
+            X = (float)nx,
+            Y = (float)ny,
+            W = 0.002f,
+            H = 0.002f,
+            Thickness = _annotationThickness,
+            Color = _selectedMarkerColor,
+        };
+        AnnotationCanvas.CapturePointer(e.Pointer);
+        e.Handled = true;
+    }
+
+    private void OnAnnotationPointerMoved(object sender, PointerRoutedEventArgs e)
+    {
+        if (!_annotationMode || !_isDrawingAnnotation || _liveDraftAnnotation is null) return;
+        var pt = e.GetCurrentPoint(AnnotationCanvas);
+        var rect = GetVideoFrameDisplayRect();
+        double nx = Math.Clamp((pt.Position.X - rect.X) / rect.Width, 0.0, 1.0);
+        double ny = Math.Clamp((pt.Position.Y - rect.Y) / rect.Height, 0.0, 1.0);
+
+        double x0 = Math.Min(_drawStartNorm.X, nx);
+        double y0 = Math.Min(_drawStartNorm.Y, ny);
+        double w = Math.Max(0.004, Math.Abs(nx - _drawStartNorm.X));
+        double h = Math.Max(0.004, Math.Abs(ny - _drawStartNorm.Y));
+
+        _liveDraftAnnotation.X = (float)x0;
+        _liveDraftAnnotation.Y = (float)y0;
+        _liveDraftAnnotation.W = (float)w;
+        _liveDraftAnnotation.H = (float)h;
+
+        _lastAnnotationRenderKey = "";
+        UpdateVisibleAnnotations(ActivePositionUs);
+        e.Handled = true;
+    }
+
+    private void OnAnnotationPointerReleased(object sender, PointerRoutedEventArgs e)
+    {
+        if (!_isDrawingAnnotation) return;
+        _isDrawingAnnotation = false;
+        AnnotationCanvas.ReleasePointerCapture(e.Pointer);
+
+        if (_liveDraftAnnotation is not null && (_liveDraftAnnotation.W >= 0.01f || _liveDraftAnnotation.H >= 0.01f))
+            _pendingAnnotations.Add(_liveDraftAnnotation);
+        _liveDraftAnnotation = null;
+        _lastAnnotationRenderKey = "";
+        UpdateVisibleAnnotations(ActivePositionUs);
+        e.Handled = true;
+    }
+
+    private void UpdateVisibleAnnotations(double posUs)
+    {
+        if (!_mediaOpen || _isPhoto || !ActiveHasVideo)
+        {
+            if (AnnotationCanvas.Children.Count > 0)
+            {
+                AnnotationCanvas.Children.Clear();
+                _lastAnnotationRenderKey = "";
+            }
+            return;
+        }
+
+        var rect = GetVideoFrameDisplayRect();
+        if (rect.Width <= 1 || rect.Height <= 1) return;
+
+        var activeList = new List<MarkerAnnotation>();
+        var keySb = new System.Text.StringBuilder(64);
+        keySb.Append((int)Math.Round(rect.X)).Append(',').Append((int)Math.Round(rect.Y)).Append(',')
+             .Append((int)Math.Round(rect.Width)).Append(',').Append((int)Math.Round(rect.Height)).Append('|');
+
+        if (_annotationMode || _pendingAnnotations.Count > 0)
+        {
+            keySb.Append("P").Append(_pendingAnnotations.Count);
+            activeList.AddRange(_pendingAnnotations);
+            if (_liveDraftAnnotation is not null)
+            {
+                keySb.Append('D').Append((int)(_liveDraftAnnotation.X * 1000)).Append(',')
+                     .Append((int)(_liveDraftAnnotation.Y * 1000)).Append(',')
+                     .Append((int)(_liveDraftAnnotation.W * 1000)).Append(',')
+                     .Append((int)(_liveDraftAnnotation.H * 1000));
+                activeList.Add(_liveDraftAnnotation);
+            }
+        }
+        else if (_markers.Markers.Count > 0)
+        {
+            for (int i = 0; i < _markers.Markers.Count; i++)
+            {
+                var m = _markers.Markers[i];
+                if (m.Annotations is null || m.Annotations.Count == 0) continue;
+                bool visible = m.DurationUs > 0
+                    ? (posUs >= m.TimeUs - 50_000 && posUs <= m.TimeUs + m.DurationUs + 50_000)
+                    : Math.Abs(posUs - m.TimeUs) <= 450_000;
+                if (visible)
+                {
+                    keySb.Append(m.Id).Append(';');
+                    activeList.AddRange(m.Annotations);
+                }
+            }
+        }
+
+        if (activeList.Count == 0)
+        {
+            if (AnnotationCanvas.Children.Count > 0)
+            {
+                AnnotationCanvas.Children.Clear();
+                _lastAnnotationRenderKey = "";
+            }
+            return;
+        }
+
+        string key = keySb.ToString();
+        if (key == _lastAnnotationRenderKey) return;
+        _lastAnnotationRenderKey = key;
+
+        AnnotationCanvas.Children.Clear();
+        var shadowBrush = new SolidColorBrush(Color.FromArgb(0x88, 0x00, 0x00, 0x00));
+        foreach (var a in activeList)
+        {
+            double x = rect.X + a.X * rect.Width;
+            double y = rect.Y + a.Y * rect.Height;
+            double w = Math.Max(4.0, a.W * rect.Width);
+            double h = Math.Max(4.0, a.H * rect.Height);
+            double stroke = a.Thickness switch { 1 => 2.2, 3 => 7.0, _ => 4.2 };
+            var brush = new SolidColorBrush(ColorOf(a.Color));
+
+            if (a.Shape == AnnotationShape.Ellipse)
+            {
+                var shadow = new Ellipse
+                {
+                    Width = w,
+                    Height = h,
+                    Stroke = shadowBrush,
+                    StrokeThickness = stroke + 2.5,
+                    IsHitTestVisible = false,
+                };
+                Canvas.SetLeft(shadow, x);
+                Canvas.SetTop(shadow, y);
+                AnnotationCanvas.Children.Add(shadow);
+
+                var el = new Ellipse
+                {
+                    Width = w,
+                    Height = h,
+                    Stroke = brush,
+                    StrokeThickness = stroke,
+                    IsHitTestVisible = false,
+                };
+                Canvas.SetLeft(el, x);
+                Canvas.SetTop(el, y);
+                AnnotationCanvas.Children.Add(el);
+            }
+            else
+            {
+                var shadow = new Border
+                {
+                    Width = w,
+                    Height = h,
+                    CornerRadius = new CornerRadius(6),
+                    BorderBrush = shadowBrush,
+                    BorderThickness = new Thickness(stroke + 2.0),
+                    IsHitTestVisible = false,
+                };
+                Canvas.SetLeft(shadow, x - 1);
+                Canvas.SetTop(shadow, y - 1);
+                AnnotationCanvas.Children.Add(shadow);
+
+                var box = new Border
+                {
+                    Width = w,
+                    Height = h,
+                    CornerRadius = new CornerRadius(5),
+                    BorderBrush = brush,
+                    BorderThickness = new Thickness(stroke),
+                    IsHitTestVisible = false,
+                };
+                Canvas.SetLeft(box, x);
+                Canvas.SetTop(box, y);
+                AnnotationCanvas.Children.Add(box);
+            }
+        }
+    }
+
     private void OnAppWindowClosing(AppWindow sender, AppWindowClosingEventArgs args)
     {
         if (!_embeddingInProgress && _markersDirtyForEmbed && _markersPath is not null && MarkerStore.CanEmbed(_markersPath))
@@ -7425,6 +8105,8 @@ public sealed partial class MainWindow : Window
 
         _embeddingInProgress = true;
         _markersDirtyForEmbed = false;
+        ClearInOutRange();
+        ExitAnnotationMode(clearPending: true);
         string targetPath = _markersPath;
         long durUs = (long)Math.Max(0, ActiveDurationUs);
         var snapshot = new MarkerFile

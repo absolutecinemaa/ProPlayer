@@ -5,7 +5,7 @@
   #define MyAppName "ProPlayer"
 #endif
 #ifndef MyAppVersion
-  #define MyAppVersion "0.8.5"
+  #define MyAppVersion "0.9.0"
 #endif
 #ifndef MyAppPublisher
   #define MyAppPublisher "ProPlayer Contributors"

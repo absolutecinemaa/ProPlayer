@@ -197,6 +197,48 @@ public sealed partial class TimelineBar : UserControl
         RebuildMarkers();
     }
 
+    private readonly List<(double StartFrac, double EndFrac, Border Bar)> _markerRanges = new();
+    private double? _inSeconds;
+    private double? _outSeconds;
+
+    /// <summary>Updates the I/O selection range (in seconds) highlighted on the timeline.</summary>
+    public void SetInOutRange(double? inSeconds, double? outSeconds)
+    {
+        _inSeconds = inSeconds;
+        _outSeconds = outSeconds;
+        if (!inSeconds.HasValue)
+        {
+            InOutRangeBar.Visibility = Visibility.Collapsed;
+            InOutRangeBar.Width = 0;
+            InOutRangeBar.Opacity = 0;
+            return;
+        }
+        InOutRangeBar.Visibility = Visibility.Visible;
+        UpdateInOutVisual();
+    }
+
+    /// <summary>Animates the blinking I/O range highlight when an In point is active.</summary>
+    public void TickInOutPulse(double nowSeconds)
+    {
+        if (!_inSeconds.HasValue || _durationSeconds <= 0.0) return;
+        UpdateInOutVisual();
+        InOutRangeBar.Opacity = 0.30 + 0.55 * (0.5 + 0.5 * Math.Sin(nowSeconds * 6.5));
+    }
+
+    private void UpdateInOutVisual()
+    {
+        if (!_inSeconds.HasValue || _durationSeconds <= 0.0) return;
+        double width = RootGrid.ActualWidth;
+        if (width <= 0.0) return;
+        double endSec = _outSeconds ?? _positionSeconds;
+        double a = Math.Clamp(Math.Min(_inSeconds.Value, endSec) / _durationSeconds, 0.0, 1.0);
+        double b = Math.Clamp(Math.Max(_inSeconds.Value, endSec) / _durationSeconds, 0.0, 1.0);
+        double x0 = a * width;
+        double x1 = b * width;
+        InOutRangeBar.Margin = new Thickness(x0, 0, 0, 0);
+        InOutRangeBar.Width = Math.Max(4.0, x1 - x0);
+    }
+
     /// <summary>Removes all marker ticks from the timeline.</summary>
     public void ClearMarkers()
     {
@@ -204,9 +246,11 @@ public sealed partial class TimelineBar : UserControl
         _markersDurationUs = 0.0;
         StopAllMarkerAnimations();
         _markerItems.Clear();
+        _markerRanges.Clear();
         _snappedItem = null;
         SnappedMarker = null;
         MarkerCanvas.Children.Clear();
+        MarkerRangeCanvas.Children.Clear();
         UpdateMarkerGlow(null);
         UpdateThumbMarkerAccent();
     }
@@ -643,7 +687,9 @@ public sealed partial class TimelineBar : UserControl
     {
         StopAllMarkerAnimations();
         _markerItems.Clear();
+        _markerRanges.Clear();
         MarkerCanvas.Children.Clear();
+        MarkerRangeCanvas.Children.Clear();
         _snappedItem = null;
         SnappedMarker = null;
 
@@ -673,6 +719,27 @@ public sealed partial class TimelineBar : UserControl
             ApplyMarkerVisual(item, isSnapped: false, isExpanded: _isExpanded, animate: false);
             _markerItems.Add(item);
             MarkerCanvas.Children.Add(tick);
+
+            if (marker.DurationUs > 0)
+            {
+                double endFrac = Math.Clamp((marker.TimeUs + marker.DurationUs) / effectiveDurationUs, frac, 1.0);
+                var rangeBar = new Border
+                {
+                    Height = 7,
+                    CornerRadius = new CornerRadius(3.5),
+                    Background = BrushFor(marker.Color),
+                    Opacity = 0.60,
+                    IsHitTestVisible = false,
+                };
+                Canvas.SetTop(rangeBar, (MarkerCanvasHeight - 7.0) * 0.5);
+                if (width > 0.0)
+                {
+                    Canvas.SetLeft(rangeBar, frac * width);
+                    rangeBar.Width = Math.Max(4.0, (endFrac - frac) * width);
+                }
+                _markerRanges.Add((frac, endFrac, rangeBar));
+                MarkerRangeCanvas.Children.Add(rangeBar);
+            }
         }
 
         if ((_isPointerOver || _isScrubbing) && CanInteract && width > 0.0)
@@ -710,6 +777,16 @@ public sealed partial class TimelineBar : UserControl
             double itemWidth = ReferenceEquals(item, _snappedItem) ? MarkerSnappedWidth : MarkerRestWidth;
             Canvas.SetLeft(item.Visual, width > 0.0 ? item.Frac * width - itemWidth * 0.5 : -itemWidth * 0.5);
         }
+        for (int i = 0; i < _markerRanges.Count; i++)
+        {
+            var r = _markerRanges[i];
+            if (width > 0.0)
+            {
+                Canvas.SetLeft(r.Bar, r.StartFrac * width);
+                r.Bar.Width = Math.Max(4.0, (r.EndFrac - r.StartFrac) * width);
+            }
+        }
+        UpdateInOutVisual();
 
         if (_snappedItem is not null && width > 0.0)
             Canvas.SetLeft(MarkerSnapGlow, _snappedItem.Frac * width - MarkerGlowWidth * 0.5);

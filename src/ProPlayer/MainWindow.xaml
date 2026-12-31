@@ -28,6 +28,14 @@
             </SwapChainPanel.ContextFlyout>
         </SwapChainPanel>
 
+        <!-- On-screen marker annotations overlay (Rect / Ellipse in normalized video frame coordinates) -->
+        <Canvas x:Name="AnnotationCanvas"
+                Background="Transparent"
+                IsHitTestVisible="False"
+                PointerPressed="OnAnnotationPointerPressed"
+                PointerMoved="OnAnnotationPointerMoved"
+                PointerReleased="OnAnnotationPointerReleased" />
+
         <!-- Audio-only view (with optional embedded cover art & heavily blurred full-bleed backdrop) -->
         <Grid x:Name="AudioPlaceholder"
               Visibility="Collapsed"
@@ -308,6 +316,83 @@
                        LineHeight="28" />
         </Border>
 
+        <!-- Floating center annotation toolbar (Rect / Ellipse + 3 thickness presets) -->
+        <Border x:Name="AnnotationToolbar"
+                VerticalAlignment="Top"
+                HorizontalAlignment="Center"
+                Margin="0,68,0,0"
+                CornerRadius="16"
+                Background="#E80A0C12"
+                BackgroundSizing="OuterBorderEdge"
+                BorderBrush="#2AFFFFFF"
+                BorderThickness="1"
+                Padding="10,6"
+                Visibility="Collapsed">
+            <StackPanel Orientation="Horizontal" Spacing="6" VerticalAlignment="Center">
+                <Button x:Name="AnnotationRectBtn"
+                        Width="34" Height="32" MinWidth="0" MinHeight="0" Padding="0" CornerRadius="9"
+                        BorderThickness="1" UseSystemFocusVisuals="False"
+                        ToolTipService.ToolTip="Прямоугольник"
+                        Click="OnAnnotationRectClick">
+                    <Border Width="14" Height="11" CornerRadius="2" BorderBrush="{StaticResource PlayerText}" BorderThickness="1.8" />
+                </Button>
+                <Button x:Name="AnnotationEllipseBtn"
+                        Width="34" Height="32" MinWidth="0" MinHeight="0" Padding="0" CornerRadius="9"
+                        BorderThickness="1" UseSystemFocusVisuals="False"
+                        ToolTipService.ToolTip="Круг / эллипс"
+                        Click="OnAnnotationEllipseClick">
+                    <Ellipse Width="14" Height="14" Stroke="{StaticResource PlayerText}" StrokeThickness="1.8" />
+                </Button>
+
+                <Border Width="1" Height="18" Background="#24FFFFFF" Margin="2,0" />
+
+                <Button x:Name="AnnotationThinBtn"
+                        Width="30" Height="32" MinWidth="0" MinHeight="0" Padding="0" CornerRadius="9"
+                        BorderThickness="1" UseSystemFocusVisuals="False"
+                        ToolTipService.ToolTip="Тонкая линия"
+                        Click="OnAnnotationThinClick">
+                    <Ellipse Width="5" Height="5" Fill="{StaticResource PlayerText}" />
+                </Button>
+                <Button x:Name="AnnotationMedBtn"
+                        Width="30" Height="32" MinWidth="0" MinHeight="0" Padding="0" CornerRadius="9"
+                        BorderThickness="1" UseSystemFocusVisuals="False"
+                        ToolTipService.ToolTip="Средняя линия"
+                        Click="OnAnnotationMedClick">
+                    <Ellipse Width="9" Height="9" Fill="{StaticResource PlayerText}" />
+                </Button>
+                <Button x:Name="AnnotationThickBtn"
+                        Width="30" Height="32" MinWidth="0" MinHeight="0" Padding="0" CornerRadius="9"
+                        BorderThickness="1" UseSystemFocusVisuals="False"
+                        ToolTipService.ToolTip="Толстая линия"
+                        Click="OnAnnotationThickClick">
+                    <Ellipse Width="13" Height="13" Fill="{StaticResource PlayerText}" />
+                </Button>
+
+                <Border Width="1" Height="18" Background="#24FFFFFF" Margin="2,0" />
+
+                <Button x:Name="AnnotationUndoBtn"
+                        Width="32" Height="32" MinWidth="0" MinHeight="0" Padding="0" CornerRadius="9"
+                        Background="Transparent" BorderThickness="0" UseSystemFocusVisuals="False"
+                        ToolTipService.ToolTip="Отменить фигуру"
+                        Click="OnAnnotationUndoClick">
+                    <FontIcon Glyph="&#xE7A7;" FontSize="13" Foreground="{StaticResource PlayerTextSecondary}" />
+                </Button>
+                <Button x:Name="AnnotationClearBtn"
+                        Width="32" Height="32" MinWidth="0" MinHeight="0" Padding="0" CornerRadius="9"
+                        Background="Transparent" BorderThickness="0" UseSystemFocusVisuals="False"
+                        ToolTipService.ToolTip="Очистить"
+                        Click="OnAnnotationClearClick">
+                    <FontIcon Glyph="&#xE74D;" FontSize="13" Foreground="{StaticResource PlayerTextSecondary}" />
+                </Button>
+                <Button x:Name="AnnotationDoneBtn"
+                        Height="32" MinWidth="0" MinHeight="0" Padding="12,0" CornerRadius="9"
+                        Background="#F0F3F8" Foreground="#0B0D12" BorderThickness="0" UseSystemFocusVisuals="False"
+                        FontSize="12" FontWeight="SemiBold"
+                        Content="Готово"
+                        Click="OnAnnotationDoneClick" />
+            </StackPanel>
+        </Border>
+
         <!-- Side drawer (Info, Markers & Subtitles) -->
         <Border x:Name="SideDrawer"
                 HorizontalAlignment="Right"
@@ -387,6 +472,7 @@
                             <Grid.ColumnDefinitions>
                                 <ColumnDefinition Width="*" />
                                 <ColumnDefinition Width="Auto" />
+                                <ColumnDefinition Width="Auto" />
                             </Grid.ColumnDefinitions>
                             <TextBox x:Name="MarkerNoteInput"
                                      Grid.Column="0"
@@ -406,8 +492,25 @@
                                      PlaceholderForeground="{StaticResource PlayerTextDim}"
                                      GotFocus="OnMarkerNoteInputGotFocus"
                                      PreviewKeyDown="OnMarkerNoteInputKeyDown" />
-                            <Button x:Name="AddMarkerConfirmButton"
+                            <Button x:Name="AnnotationPencilButton"
                                     Grid.Column="1"
+                                    Width="32"
+                                    Height="32"
+                                    MinWidth="0"
+                                    MinHeight="0"
+                                    CornerRadius="8"
+                                    Padding="0"
+                                    Background="#18FFFFFF"
+                                    BorderBrush="#24FFFFFF"
+                                    BorderThickness="1"
+                                    VerticalAlignment="Bottom"
+                                    UseSystemFocusVisuals="False"
+                                    ToolTipService.ToolTip="Выделить область на экране"
+                                    Click="OnAnnotationPencilClick">
+                                <FontIcon x:Name="AnnotationPencilIcon" Glyph="&#xE70F;" FontSize="13" Foreground="{StaticResource PlayerText}" />
+                            </Button>
+                            <Button x:Name="AddMarkerConfirmButton"
+                                    Grid.Column="2"
                                     Width="34"
                                     Height="32"
                                     MinWidth="0"
