@@ -10,7 +10,7 @@ Play **4K/8K HDR video**, **ProRes 4444 with Alpha**, **Blackmagic RAW (.braw)**
 <br />
 
 <a href="https://github.com/absolutecinemaa/ProPlayer/releases/latest/download/ProPlayer-Setup-x64.exe">
-  <img src="https://img.shields.io/badge/⬇_DOWNLOAD_PROPLAYER_0.8.2-Windows_10_/_11_(x64_.exe)-111318?style=for-the-badge&logo=windows&logoColor=white&labelColor=2563EB" alt="Download ProPlayer 0.8.2 for Windows x64" height="48" />
+  <img src="https://img.shields.io/badge/⬇_DOWNLOAD_PROPLAYER_0.8.3-Windows_10_/_11_(x64_.exe)-111318?style=for-the-badge&logo=windows&logoColor=white&labelColor=2563EB" alt="Download ProPlayer 0.8.3 for Windows x64" height="48" />
 </a>
 
 <br /><br />

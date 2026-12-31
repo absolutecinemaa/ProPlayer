@@ -257,7 +257,6 @@ public sealed partial class MainWindow : Window
     private Visual? _topScrimVisual;
     private Visual? _playerBarVisual;
     private Visual? _subtitleVisual;
-    private Visual? _videoWaveformVisual;
     private bool _videoWaveformEnabled;
     private bool _captionButtonsVisible = true;
     private Visual? _drawerVisual;
@@ -689,7 +688,6 @@ public sealed partial class MainWindow : Window
         _topScrimVisual = PrepareTranslationVisual(TopScrim);
         _playerBarVisual = PrepareTranslationVisual(PlayerBar);
         _subtitleVisual = PrepareTranslationVisual(SubtitleBox);
-        _videoWaveformVisual = PrepareTranslationVisual(VideoWaveformBox);
         _drawerVisual = PrepareTranslationVisual(SideDrawer);
         _playButtonVisual = ElementCompositionPreview.GetElementVisual(PlayButton);
         _hudVisual = ElementCompositionPreview.GetElementVisual(CenterHud);
@@ -1057,23 +1055,20 @@ public sealed partial class MainWindow : Window
         GlassRegion waveformRegion = default;
         if (VideoWaveformBox.Visibility == Visibility.Visible && VideoWaveformBox.ActualWidth > 0 && VideoWaveformBox.ActualHeight > 0)
         {
-            try
-            {
-                var pt = VideoWaveformBox.TransformToVisual(VideoPanel).TransformPoint(new Point(0, 0));
-                float waveShiftY = _chromeOpacity * (_barStyle == PlayerBarStyle.Floating ? SubtitleOffsetFloating : SubtitleOffsetFullWidth);
-                waveformRegion = new GlassRegion(
-                    (float)(pt.X * scaleX),
-                    (float)((pt.Y + waveShiftY) * scaleY),
-                    (float)(VideoWaveformBox.ActualWidth * scaleX),
-                    (float)(VideoWaveformBox.ActualHeight * scaleY),
-                    (float)(16.0 * scaleX),
-                    1f,
-                    ShadowStrength: 0.45f);
-            }
-            catch
-            {
-                waveformRegion = default;
-            }
+            // Drive both XAML Translation.Y and GPU blur rect from the exact same eased offset
+            // so there is zero double-offset and zero phase lag during chrome show/hide.
+            float waveShiftY = _chromeOpacity * (_barStyle == PlayerBarStyle.Floating ? SubtitleOffsetFloating : SubtitleOffsetFullWidth);
+            VideoWaveformBox.Translation = new Vector3(0f, waveShiftY, 0f);
+            double waveX = (VideoPanel.ActualWidth - VideoWaveformBox.ActualWidth) * 0.5;
+            double waveY = VideoPanel.ActualHeight - VideoWaveformBox.ActualHeight - 22.0 + waveShiftY;
+            waveformRegion = new GlassRegion(
+                (float)(waveX * scaleX),
+                (float)(waveY * scaleY),
+                (float)(VideoWaveformBox.ActualWidth * scaleX),
+                (float)(VideoWaveformBox.ActualHeight * scaleY),
+                (float)(16.0 * scaleX),
+                1f,
+                ShadowStrength: 0.45f);
         }
 
         if (_barStyle == PlayerBarStyle.Floating)
@@ -1356,13 +1351,8 @@ public sealed partial class MainWindow : Window
             ? (_barStyle == PlayerBarStyle.Floating ? SubtitleOffsetFloating : SubtitleOffsetFullWidth)
             : 0f;
 
-        if (_videoWaveformVisual is not null)
-        {
-            if (animate)
-                AnimateScalar(_videoWaveformVisual, "Translation.Y", baseY, 200);
-            else
-                _videoWaveformVisual.Properties.InsertVector3("Translation", new Vector3(0f, baseY, 0f));
-        }
+        if (!animate)
+            VideoWaveformBox.Translation = new Vector3(0f, baseY, 0f);
 
         if (_subtitleVisual is null) return;
         float subY = baseY + (VideoWaveformBox.Visibility == Visibility.Visible ? -84f : 0f);
