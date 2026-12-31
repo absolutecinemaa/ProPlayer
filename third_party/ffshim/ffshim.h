@@ -156,6 +156,17 @@ FFSHIM_API int32_t ffp_read_attached_pic(const char* utf8_path, uint8_t* out, in
  * Used by background waveform extraction so video packets never accumulate in RAM. */
 FFSHIM_API int32_t ffp_open_audio_only(void* h, const char* path);
 
+/* Read embedded ProPlayer markers (JSON tag "proplayer_markers" or container chapters as
+ * "CHAPTERS\n<start_us>\t<title>\n...") from a media file.
+ * Pass out == NULL to query required byte size (excluding NUL). Returns byte size (>0) or 0 if none. */
+FFSHIM_API int32_t ffp_read_embedded_markers(const char* utf8_path, char* out, int32_t max_bytes);
+
+/* Stream-copy remux utf8_src_path into utf8_tmp_path with embedded "proplayer_markers" metadata
+ * and standard container chapters (chapters_spec: lines of "<start_us>\t<end_us>\t<title>\n").
+ * Pass empty markers_json ("") to clear embedded markers. Returns 0 on success, <0 on error. */
+FFSHIM_API int32_t ffp_embed_markers(const char* utf8_src_path, const char* utf8_tmp_path,
+                                     const char* markers_json, const char* chapters_spec);
+
 #ifdef __cplusplus
 }
 #endif

@@ -1677,3 +1677,254 @@ int32_t ffp_read_attached_pic(const char* utf8_path, uint8_t* out, int32_t max_b
     avformat_close_input(&fmt);
     return result;
 }
+
+int32_t ffp_read_embedded_markers(const char* utf8_path, char* out, int32_t max_bytes)
+{
+    if (!utf8_path || !utf8_path[0]) return 0;
+
+    AVFormatContext* fmt = NULL;
+    if (avformat_open_input(&fmt, utf8_path, NULL, NULL) < 0) return 0;
+
+    const AVDictionaryEntry* tag = av_dict_get(fmt->metadata, "proplayer_markers", NULL, 0);
+    if (!tag) {
+        for (unsigned i = 0; i < fmt->nb_streams; i++) {
+            tag = av_dict_get(fmt->streams[i]->metadata, "proplayer_markers", NULL, 0);
+            if (tag) break;
+        }
+    }
+
+    if (tag && tag->value && tag->value[0]) {
+        int32_t len = (int32_t)strlen(tag->value);
+        if (out && max_bytes > 0) {
+            int32_t to_copy = len < (max_bytes - 1) ? len : (max_bytes - 1);
+            memcpy(out, tag->value, (size_t)to_copy);
+            out[to_copy] = '\0';
+        }
+        avformat_close_input(&fmt);
+        return len;
+    }
+
+    /* Fallback: expose standard container chapters (e.g. DaVinci Resolve / Premiere / MKV / MP4). */
+    int32_t result = 0;
+    if (fmt->nb_chapters > 0) {
+        size_t cap = 256;
+        char* buf = (char*)av_malloc(cap);
+        if (buf) {
+            size_t pos = 0;
+            const char* hdr = "CHAPTERS\n";
+            size_t hdr_len = strlen(hdr);
+            memcpy(buf, hdr, hdr_len);
+            pos = hdr_len;
+
+            for (unsigned i = 0; i < fmt->nb_chapters; i++) {
+                AVChapter* ch = fmt->chapters[i];
+                int64_t start_us = av_rescale_q(ch->start, ch->time_base, AV_TIME_BASE_Q);
+                if (start_us < 0) start_us = 0;
+                const AVDictionaryEntry* t = av_dict_get(ch->metadata, "title", NULL, 0);
+                const char* title = (t && t->value) ? t->value : "";
+                size_t need = pos + 48 + strlen(title) + 4;
+                if (need > cap) {
+                    size_t ncap = cap * 2;
+                    while (ncap < need) ncap *= 2;
+                    char* nb = (char*)av_realloc(buf, ncap);
+                    if (!nb) break;
+                    buf = nb;
+                    cap = ncap;
+                }
+                int w = snprintf(buf + pos, cap - pos, "%lld\t", (long long)start_us);
+                if (w > 0) pos += (size_t)w;
+                for (const char* p = title; *p; p++) {
+                    buf[pos++] = (*p == '\n' || *p == '\r' || *p == '\t') ? ' ' : *p;
+                }
+                buf[pos++] = '\n';
+            }
+            buf[pos] = '\0';
+            result = (int32_t)pos;
+            if (out && max_bytes > 0) {
+                int32_t to_copy = result < (max_bytes - 1) ? result : (max_bytes - 1);
+                memcpy(out, buf, (size_t)to_copy);
+                out[to_copy] = '\0';
+            }
+            av_free(buf);
+        }
+    }
+
+    avformat_close_input(&fmt);
+    return result;
+}
+
+static int parse_chapters_spec(AVFormatContext* ofmt, const char* spec)
+{
+    if (!spec || !spec[0]) return 0;
+
+    int count = 0;
+    for (const char* p = spec; *p; p++) {
+        if (*p == '\n') count++;
+    }
+    if (count <= 0) return 0;
+
+    AVChapter** list = (AVChapter**)av_calloc((size_t)count, sizeof(AVChapter*));
+    if (!list) return AVERROR(ENOMEM);
+
+    int idx = 0;
+    const char* line = spec;
+    while (*line && idx < count) {
+        const char* nl = strchr(line, '\n');
+        size_t line_len = nl ? (size_t)(nl - line) : strlen(line);
+        if (line_len > 0) {
+            const char* t1 = (const char*)memchr(line, '\t', line_len);
+            if (t1) {
+                size_t rem1 = line_len - (size_t)(t1 - line) - 1;
+                const char* t2 = (const char*)memchr(t1 + 1, '\t', rem1);
+                if (t2) {
+                    long long start_us = _strtoi64(line, NULL, 10);
+                    long long end_us = _strtoi64(t1 + 1, NULL, 10);
+                    if (end_us <= start_us) end_us = start_us + 1000000LL;
+                    size_t title_len = line_len - (size_t)(t2 - line) - 1;
+                    char* title = (char*)av_malloc(title_len + 1);
+                    if (title) {
+                        memcpy(title, t2 + 1, title_len);
+                        title[title_len] = '\0';
+                        AVChapter* ch = (AVChapter*)av_mallocz(sizeof(AVChapter));
+                        if (ch) {
+                            ch->id = idx + 1;
+                            ch->time_base.num = 1;
+                            ch->time_base.den = 1000000;
+                            ch->start = start_us;
+                            ch->end = end_us;
+                            av_dict_set(&ch->metadata, "title", title, 0);
+                            list[idx++] = ch;
+                        }
+                        av_free(title);
+                    }
+                }
+            }
+        }
+        if (!nl) break;
+        line = nl + 1;
+    }
+
+    if (idx > 0) {
+        ofmt->chapters = list;
+        ofmt->nb_chapters = (unsigned)idx;
+    } else {
+        av_free(list);
+    }
+    return 0;
+}
+
+int32_t ffp_embed_markers(const char* utf8_src_path, const char* utf8_tmp_path,
+                          const char* markers_json, const char* chapters_spec)
+{
+    if (!utf8_src_path || !utf8_src_path[0] || !utf8_tmp_path || !utf8_tmp_path[0])
+        return AVERROR(EINVAL);
+
+    AVFormatContext* ifmt = NULL;
+    AVFormatContext* ofmt = NULL;
+    AVPacket* pkt = NULL;
+    int* stream_map = NULL;
+    AVDictionary* opts = NULL;
+    int ret = 0;
+
+    ret = avformat_open_input(&ifmt, utf8_src_path, NULL, NULL);
+    if (ret < 0) goto cleanup;
+
+    ret = avformat_find_stream_info(ifmt, NULL);
+    if (ret < 0) goto cleanup;
+
+    ret = avformat_alloc_output_context2(&ofmt, NULL, NULL, utf8_tmp_path);
+    if (ret < 0 || !ofmt) {
+        if (ret >= 0) ret = AVERROR_UNKNOWN;
+        goto cleanup;
+    }
+
+    stream_map = (int*)av_malloc(sizeof(int) * (ifmt->nb_streams > 0 ? ifmt->nb_streams : 1));
+    if (!stream_map) { ret = AVERROR(ENOMEM); goto cleanup; }
+
+    int out_idx = 0;
+    for (unsigned i = 0; i < ifmt->nb_streams; i++) {
+        AVStream* in_st = ifmt->streams[i];
+        enum AVMediaType t = in_st->codecpar->codec_type;
+        if (t != AVMEDIA_TYPE_VIDEO && t != AVMEDIA_TYPE_AUDIO && t != AVMEDIA_TYPE_SUBTITLE) {
+            stream_map[i] = -1;
+            continue;
+        }
+        AVStream* out_st = avformat_new_stream(ofmt, NULL);
+        if (!out_st) { ret = AVERROR(ENOMEM); goto cleanup; }
+
+        ret = avcodec_parameters_copy(out_st->codecpar, in_st->codecpar);
+        if (ret < 0) goto cleanup;
+        out_st->codecpar->codec_tag = 0;
+        out_st->time_base = in_st->time_base;
+        out_st->disposition = in_st->disposition;
+        av_dict_copy(&out_st->metadata, in_st->metadata, 0);
+        stream_map[i] = out_idx++;
+    }
+
+    if (out_idx == 0) { ret = AVERROR_STREAM_NOT_FOUND; goto cleanup; }
+
+    av_dict_copy(&ofmt->metadata, ifmt->metadata, 0);
+    if (markers_json && markers_json[0]) {
+        av_dict_set(&ofmt->metadata, "proplayer_markers", markers_json, 0);
+        /* Vorbis/Opus/FLAC containers read stream-level tags; mirror onto stream 0 when audio-only. */
+        if (ofmt->nb_streams > 0 && ofmt->streams[0]->codecpar->codec_type == AVMEDIA_TYPE_AUDIO)
+            av_dict_set(&ofmt->streams[0]->metadata, "proplayer_markers", markers_json, 0);
+    } else {
+        av_dict_set(&ofmt->metadata, "proplayer_markers", NULL, 0);
+        for (unsigned i = 0; i < ofmt->nb_streams; i++)
+            av_dict_set(&ofmt->streams[i]->metadata, "proplayer_markers", NULL, 0);
+    }
+
+    if (chapters_spec && chapters_spec[0])
+        parse_chapters_spec(ofmt, chapters_spec);
+
+    if (!(ofmt->oformat->flags & AVFMT_NOFILE)) {
+        ret = avio_open(&ofmt->pb, utf8_tmp_path, AVIO_FLAG_WRITE);
+        if (ret < 0) goto cleanup;
+    }
+
+    /* Enable custom metadata tags in MP4/MOV/M4A containers. */
+    if (ofmt->oformat->name &&
+        (strstr(ofmt->oformat->name, "mp4") || strstr(ofmt->oformat->name, "mov") || strstr(ofmt->oformat->name, "ipod"))) {
+        av_dict_set(&opts, "movflags", "use_metadata_tags", 0);
+    }
+
+    ret = avformat_write_header(ofmt, &opts);
+    if (ret < 0) goto cleanup;
+
+    pkt = av_packet_alloc();
+    if (!pkt) { ret = AVERROR(ENOMEM); goto cleanup; }
+
+    while (av_read_frame(ifmt, pkt) >= 0) {
+        int mapped = (pkt->stream_index >= 0 && (unsigned)pkt->stream_index < ifmt->nb_streams)
+            ? stream_map[pkt->stream_index]
+            : -1;
+        if (mapped < 0) {
+            av_packet_unref(pkt);
+            continue;
+        }
+        AVStream* in_st = ifmt->streams[pkt->stream_index];
+        AVStream* out_st = ofmt->streams[mapped];
+        pkt->stream_index = mapped;
+        av_packet_rescale_ts(pkt, in_st->time_base, out_st->time_base);
+        pkt->pos = -1;
+
+        ret = av_interleaved_write_frame(ofmt, pkt);
+        av_packet_unref(pkt);
+        if (ret < 0) goto cleanup;
+    }
+
+    ret = av_write_trailer(ofmt);
+
+cleanup:
+    av_dict_free(&opts);
+    if (pkt) av_packet_free(&pkt);
+    if (stream_map) av_free(stream_map);
+    if (ofmt) {
+        if (!(ofmt->oformat->flags & AVFMT_NOFILE) && ofmt->pb)
+            avio_closep(&ofmt->pb);
+        avformat_free_context(ofmt);
+    }
+    if (ifmt) avformat_close_input(&ifmt);
+    return ret;
+}

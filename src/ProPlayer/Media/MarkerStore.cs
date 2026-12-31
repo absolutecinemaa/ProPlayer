@@ -46,6 +46,26 @@ public static class MarkerStore
     private const string SidecarSuffix = ".proplayer.json";
     private const string CsvSuffix = ".markers.csv";
 
+    private static readonly HashSet<string> EmbeddableExtensions = new(StringComparer.OrdinalIgnoreCase)
+    {
+        ".mp4", ".m4v", ".mov", ".mkv", ".mka", ".m4a", ".mp3", ".flac", ".ogg", ".opus", ".wav", ".webm",
+    };
+
+    private static readonly HashSet<string> ChapterCapableExtensions = new(StringComparer.OrdinalIgnoreCase)
+    {
+        ".mp4", ".m4v", ".mov", ".mkv", ".mka", ".m4a", ".mp3", ".webm",
+    };
+
+    public static bool CanEmbed(string? mediaPath) =>
+        !string.IsNullOrWhiteSpace(mediaPath) &&
+        EmbeddableExtensions.Contains(System.IO.Path.GetExtension(mediaPath));
+
+    private static readonly JsonSerializerOptions CompactJsonOptions = new()
+    {
+        WriteIndented = false,
+        PropertyNameCaseInsensitive = true,
+    };
+
     private static readonly JsonSerializerOptions JsonOptions = new()
     {
         WriteIndented = true,
@@ -74,31 +94,164 @@ public static class MarkerStore
         try
         {
             string sidecarPath = GetSidecarPath(mediaPath);
-            if (!System.IO.File.Exists(sidecarPath)) return fresh;
-
-            string json = System.IO.File.ReadAllText(sidecarPath);
-            var file = JsonSerializer.Deserialize<MarkerFile>(json, JsonOptions);
-            if (file is null) return fresh;
-
-            file.Markers ??= new List<Marker>();
-            var markers = new List<Marker>(file.Markers.Count);
-            foreach (var marker in file.Markers)
+            if (System.IO.File.Exists(sidecarPath))
             {
-                if (marker is null) continue;
-                if (string.IsNullOrEmpty(marker.Id)) marker.Id = Guid.NewGuid().ToString("N");
-                marker.Note ??= "";
-                markers.Add(marker);
+                string json = System.IO.File.ReadAllText(sidecarPath);
+                var file = JsonSerializer.Deserialize<MarkerFile>(json, JsonOptions);
+                if (file is not null)
+                {
+                    NormalizeLoadedFile(file, media.Name);
+                    return file;
+                }
             }
-            file.Markers = markers;
-            file.MediaFile ??= "";
-            if (file.MediaFile.Length == 0) file.MediaFile = media.Name;
 
-            return file;
+            // Fallback: read markers or standard container chapters embedded directly inside the media file.
+            if (CanEmbed(mediaPath))
+            {
+                string? embedded = FfShim.ReadEmbeddedMarkers(mediaPath);
+                if (!string.IsNullOrWhiteSpace(embedded))
+                {
+                    if (embedded.StartsWith("CHAPTERS\n", StringComparison.Ordinal))
+                    {
+                        var parsed = ParseChaptersPayload(embedded, fresh);
+                        if (parsed.Markers.Count > 0) return parsed;
+                    }
+                    else
+                    {
+                        var file = JsonSerializer.Deserialize<MarkerFile>(embedded, JsonOptions);
+                        if (file is not null)
+                        {
+                            NormalizeLoadedFile(file, media.Name);
+                            return file;
+                        }
+                    }
+                }
+            }
+            return fresh;
         }
         catch
         {
             // Missing, unreadable or corrupt sidecar: leave any corrupt file untouched.
             return fresh;
+        }
+    }
+
+    private static void NormalizeLoadedFile(MarkerFile file, string mediaName)
+    {
+        file.Markers ??= new List<Marker>();
+        var markers = new List<Marker>(file.Markers.Count);
+        foreach (var marker in file.Markers)
+        {
+            if (marker is null) continue;
+            if (string.IsNullOrEmpty(marker.Id)) marker.Id = Guid.NewGuid().ToString("N");
+            marker.Note ??= "";
+            markers.Add(marker);
+        }
+        file.Markers = markers;
+        file.MediaFile ??= "";
+        if (file.MediaFile.Length == 0) file.MediaFile = mediaName;
+    }
+
+    private static MarkerFile ParseChaptersPayload(string payload, MarkerFile target)
+    {
+        var lines = payload.Split('\n', StringSplitOptions.RemoveEmptyEntries);
+        for (int i = 1; i < lines.Length; i++)
+        {
+            int tab = lines[i].IndexOf('\t');
+            if (tab <= 0) continue;
+            if (!long.TryParse(lines[i][..tab], NumberStyles.Integer, CultureInfo.InvariantCulture, out long startUs))
+                continue;
+            string title = lines[i][(tab + 1)..].Trim();
+            var color = MarkerColor.Blue;
+            if (title.StartsWith("[", StringComparison.Ordinal))
+            {
+                int close = title.IndexOf(']');
+                if (close > 1 && Enum.TryParse<MarkerColor>(title[1..close], ignoreCase: true, out var parsedColor))
+                {
+                    color = parsedColor;
+                    title = title[(close + 1)..].Trim();
+                }
+            }
+            target.Markers.Add(new Marker
+            {
+                TimeUs = Math.Max(0, startUs),
+                Color = color,
+                Note = title,
+            });
+        }
+        return target;
+    }
+
+    /// <summary>
+    /// Stream-copy embeds markers (ProPlayer JSON tag + standard container chapters) into the media file
+    /// without re-encoding. On success, removes the temporary sidecar JSON so no extra files remain.
+    /// </summary>
+    public static bool EmbedIntoMedia(string mediaPath, MarkerFile file, long durationUs)
+    {
+        if (!CanEmbed(mediaPath) || !System.IO.File.Exists(mediaPath) || file is null)
+            return false;
+
+        string ext = System.IO.Path.GetExtension(mediaPath);
+        string dir = System.IO.Path.GetDirectoryName(mediaPath) ?? "";
+        string baseName = System.IO.Path.GetFileNameWithoutExtension(mediaPath);
+        string tmpPath = System.IO.Path.Combine(dir, $"{baseName}.proplayer_embed_{Guid.NewGuid():N}{ext}");
+
+        try
+        {
+            file.Markers ??= new List<Marker>();
+            file.Markers.RemoveAll(m => m is null);
+            file.Markers.Sort(static (a, b) => a.TimeUs.CompareTo(b.TimeUs));
+
+            string markersJson = file.Markers.Count > 0
+                ? JsonSerializer.Serialize(file, CompactJsonOptions)
+                : "";
+
+            var chSb = new StringBuilder();
+            if (file.Markers.Count > 0 && ChapterCapableExtensions.Contains(ext))
+            {
+                for (int i = 0; i < file.Markers.Count; i++)
+                {
+                    var m = file.Markers[i];
+                    long startUs = Math.Max(0, m.TimeUs);
+                    long endUs = (i + 1 < file.Markers.Count)
+                        ? Math.Max(startUs + 1_000_000, file.Markers[i + 1].TimeUs)
+                        : Math.Max(startUs + 1_000_000, durationUs);
+                    string cleanNote = (m.Note ?? "").Replace('\r', ' ').Replace('\n', ' ').Replace('\t', ' ').Trim();
+                    string title = string.IsNullOrEmpty(cleanNote) ? $"[{m.Color}]" : $"[{m.Color}] {cleanNote}";
+                    chSb.Append(startUs.ToString(CultureInfo.InvariantCulture))
+                        .Append('\t')
+                        .Append(endUs.ToString(CultureInfo.InvariantCulture))
+                        .Append('\t')
+                        .Append(title)
+                        .Append('\n');
+                }
+            }
+
+            bool ok = FfShim.EmbedMarkers(mediaPath, tmpPath, markersJson, chSb.ToString());
+            if (!ok || !System.IO.File.Exists(tmpPath) || new FileInfo(tmpPath).Length < 64)
+                return false;
+
+            System.IO.File.Move(tmpPath, mediaPath, overwrite: true);
+            tmpPath = "";
+
+            // Remove temporary sidecar now that markers live inside the media file itself.
+            string sidecar = GetSidecarPath(mediaPath);
+            if (System.IO.File.Exists(sidecar))
+            {
+                try { System.IO.File.Delete(sidecar); } catch { }
+            }
+            return true;
+        }
+        catch
+        {
+            return false;
+        }
+        finally
+        {
+            if (!string.IsNullOrEmpty(tmpPath) && System.IO.File.Exists(tmpPath))
+            {
+                try { System.IO.File.Delete(tmpPath); } catch { }
+            }
         }
     }
 

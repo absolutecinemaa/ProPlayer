@@ -241,5 +241,6 @@
   "info.camera": "Камера",
   "info.date_taken": "Снято",
   "info.created": "Создан",
-  "info.modified": "Изменён"
+  "info.modified": "Изменён",
+  "markers.embedding": "Встраивание меток…"
 }

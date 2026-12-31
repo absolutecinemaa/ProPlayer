@@ -91,7 +91,8 @@
                     <SolidColorBrush x:Key="SliderOuterThumbBackground" Color="#262B36" />
 
                     <SolidColorBrush x:Key="TextControlBorderBrushFocused" Color="#88F0F3F8" />
-                    <SolidColorBrush x:Key="TextControlSelectionHighlightColor" Color="#4DFFFFFF" />
+                    <SolidColorBrush x:Key="TextControlSelectionHighlightColor" Color="#FF475569" />
+                    <SolidColorBrush x:Key="TextControlSelectionHighlightColorWhenNotFocused" Color="#FF334155" />
 
                     <SolidColorBrush x:Key="ContentDialogBackground" Color="#16181F" />
                     <SolidColorBrush x:Key="ContentDialogTopOverlay" Color="#16181F" />
@@ -170,7 +171,8 @@
                     <SolidColorBrush x:Key="SliderOuterThumbBackground" Color="#262B36" />
 
                     <SolidColorBrush x:Key="TextControlBorderBrushFocused" Color="#88F0F3F8" />
-                    <SolidColorBrush x:Key="TextControlSelectionHighlightColor" Color="#4DFFFFFF" />
+                    <SolidColorBrush x:Key="TextControlSelectionHighlightColor" Color="#FF475569" />
+                    <SolidColorBrush x:Key="TextControlSelectionHighlightColorWhenNotFocused" Color="#FF334155" />
 
                     <SolidColorBrush x:Key="ContentDialogBackground" Color="#16181F" />
                     <SolidColorBrush x:Key="ContentDialogTopOverlay" Color="#16181F" />

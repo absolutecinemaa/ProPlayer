@@ -148,6 +148,50 @@ internal static unsafe class FfShim
     public static extern int ffp_read_attached_pic(
         [MarshalAs(UnmanagedType.LPUTF8Str)] string path, IntPtr output, int maxBytes);
 
+    [DllImport(Dll, CallingConvention = CallingConvention.Cdecl)]
+    public static extern int ffp_read_embedded_markers(
+        [MarshalAs(UnmanagedType.LPUTF8Str)] string path, IntPtr output, int maxBytes);
+
+    [DllImport(Dll, CallingConvention = CallingConvention.Cdecl)]
+    public static extern int ffp_embed_markers(
+        [MarshalAs(UnmanagedType.LPUTF8Str)] string srcPath,
+        [MarshalAs(UnmanagedType.LPUTF8Str)] string tmpPath,
+        [MarshalAs(UnmanagedType.LPUTF8Str)] string markersJson,
+        [MarshalAs(UnmanagedType.LPUTF8Str)] string chaptersSpec);
+
+    public static unsafe string? ReadEmbeddedMarkers(string path)
+    {
+        try
+        {
+            int size = ffp_read_embedded_markers(path, IntPtr.Zero, 0);
+            if (size <= 0 || size > 4 * 1024 * 1024) return null;
+            byte[] buf = new byte[size + 1];
+            fixed (byte* p = buf)
+            {
+                int copied = ffp_read_embedded_markers(path, (IntPtr)p, buf.Length);
+                if (copied <= 0) return null;
+                int actual = Math.Min(copied, size);
+                return System.Text.Encoding.UTF8.GetString(buf, 0, actual);
+            }
+        }
+        catch
+        {
+            return null;
+        }
+    }
+
+    public static bool EmbedMarkers(string srcPath, string tmpPath, string markersJson, string chaptersSpec)
+    {
+        try
+        {
+            return ffp_embed_markers(srcPath, tmpPath, markersJson ?? "", chaptersSpec ?? "") >= 0;
+        }
+        catch
+        {
+            return false;
+        }
+    }
+
     public static unsafe byte[]? ReadAttachedPic(string path)
     {
         try

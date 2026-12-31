@@ -241,5 +241,6 @@
   "info.camera": "相机",
   "info.date_taken": "拍摄时间",
   "info.created": "创建时间",
-  "info.modified": "修改时间"
+  "info.modified": "修改时间",
+  "markers.embedding": "正在嵌入标记…"
 }

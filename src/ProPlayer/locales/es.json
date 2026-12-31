@@ -241,5 +241,6 @@
   "info.camera": "Cámara",
   "info.date_taken": "Tomada",
   "info.created": "Creado",
-  "info.modified": "Modificado"
+  "info.modified": "Modificado",
+  "markers.embedding": "Incrustando marcadores…"
 }

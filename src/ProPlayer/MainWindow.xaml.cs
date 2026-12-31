@@ -259,6 +259,8 @@ public sealed partial class MainWindow : Window
     private Visual? _playerBarVisual;
     private Visual? _subtitleVisual;
     private bool _videoWaveformEnabled;
+    private bool _markersDirtyForEmbed;
+    private bool _embeddingInProgress;
     private bool _captionButtonsVisible = true;
     private Visual? _drawerVisual;
     private Visual? _playButtonVisual;
@@ -570,6 +572,9 @@ public sealed partial class MainWindow : Window
         ApplyMonochromeResources(LoudnessFlyoutSlider.Resources);
         ApplyMonochromeResources(MarkerNoteInput.Resources);
         ApplyMonochromeResources(SubtitleSearchInput.Resources);
+        var selHighlight = new SolidColorBrush(Color.FromArgb(0xFF, 0x47, 0x55, 0x69));
+        MarkerNoteInput.SelectionHighlightColor = selHighlight;
+        SubtitleSearchInput.SelectionHighlightColor = selHighlight;
         ApplyMonochromeResources(WhisperModelCombo.Resources);
         ApplyMonochromeResources(WhisperLangCombo.Resources);
         ApplyMonochromeResources(WhisperProgressBar.Resources);
@@ -1451,6 +1456,7 @@ public sealed partial class MainWindow : Window
 
     private void OpenPath(string path)
     {
+        if (_embeddingInProgress) return;
         if (App.Instance is not null)
         {
             bool targetIsPhoto = ImageLoader.IsImage(path);
@@ -1465,6 +1471,15 @@ public sealed partial class MainWindow : Window
                 return;
             }
         }
+
+        if (_markersDirtyForEmbed && _markersPath is not null &&
+            !string.Equals(_markersPath, path, StringComparison.OrdinalIgnoreCase) &&
+            MarkerStore.CanEmbed(_markersPath))
+        {
+            _ = EmbedPendingMarkersThenOpenAsync(path);
+            return;
+        }
+        _markersDirtyForEmbed = false;
 
         if (BrawSupport.IsBraw(path))
         {
@@ -4101,6 +4116,7 @@ public sealed partial class MainWindow : Window
         long timeUs = (long)Math.Max(0, ActivePositionUs);
         _markers.Markers.Add(new Marker { TimeUs = timeUs, Color = color, Note = note ?? "" });
         MarkerStore.Save(_markersPath, _markers);
+        _markersDirtyForEmbed = true;
         SyncTimelineMarkers();
         if (_drawerOpen && _drawerTab == DrawerTab.Markers)
             PopulateDrawerMarkers();
@@ -4114,6 +4130,7 @@ public sealed partial class MainWindow : Window
         marker.Note = (newNote ?? "").Trim();
         _editingMarkerId = null;
         MarkerStore.Save(_markersPath, _markers);
+        _markersDirtyForEmbed = true;
         SyncTimelineMarkers();
         PopulateDrawerMarkers();
         Root.Focus(FocusState.Programmatic);
@@ -4125,6 +4142,7 @@ public sealed partial class MainWindow : Window
         if (_editingMarkerId == marker.Id) _editingMarkerId = null;
         _markers.Markers.RemoveAll(m => m.Id == marker.Id);
         MarkerStore.Save(_markersPath, _markers);
+        _markersDirtyForEmbed = true;
         SyncTimelineMarkers();
         PopulateDrawerMarkers();
         ShowToast(Loc.T("drawer.marker_deleted"));
@@ -7372,7 +7390,8 @@ public sealed partial class MainWindow : Window
         res["SliderOuterThumbBackground"] = new SolidColorBrush(Color.FromArgb(0xFF, 0x26, 0x2B, 0x36));
 
         res["TextControlBorderBrushFocused"] = new SolidColorBrush(Color.FromArgb(0x88, 0xF0, 0xF3, 0xF8));
-        res["TextControlSelectionHighlightColor"] = new SolidColorBrush(Color.FromArgb(0x4D, 0xFF, 0xFF, 0xFF));
+        res["TextControlSelectionHighlightColor"] = new SolidColorBrush(Color.FromArgb(0xFF, 0x47, 0x55, 0x69));
+        res["TextControlSelectionHighlightColorWhenNotFocused"] = new SolidColorBrush(Color.FromArgb(0xFF, 0x33, 0x41, 0x55));
 
         res["ContentDialogBackground"] = new SolidColorBrush(Color.FromArgb(0xFF, 0x16, 0x18, 0x1F));
         res["ContentDialogTopOverlay"] = new SolidColorBrush(Color.FromArgb(0xFF, 0x16, 0x18, 0x1F));
@@ -7392,8 +7411,83 @@ public sealed partial class MainWindow : Window
 
     private void OnAppWindowClosing(AppWindow sender, AppWindowClosingEventArgs args)
     {
-        // Let MainWindow close and dispose cleanly; App's hidden keep-alive host keeps the process warm
-        // so the next open creates a fresh MainWindow with an intact DWM FrostedAcrylicBackdrop.
+        if (!_embeddingInProgress && _markersDirtyForEmbed && _markersPath is not null && MarkerStore.CanEmbed(_markersPath))
+        {
+            args.Cancel = true;
+            _ = EmbedPendingMarkersAndCloseAsync();
+        }
+    }
+
+    private async Task EmbedPendingMarkersAsync()
+    {
+        if (_embeddingInProgress || !_markersDirtyForEmbed || _markersPath is null || !MarkerStore.CanEmbed(_markersPath))
+            return;
+
+        _embeddingInProgress = true;
+        _markersDirtyForEmbed = false;
+        string targetPath = _markersPath;
+        long durUs = (long)Math.Max(0, ActiveDurationUs);
+        var snapshot = new MarkerFile
+        {
+            Version = _markers.Version,
+            MediaFile = _markers.MediaFile,
+            MediaSize = _markers.MediaSize,
+            MediaMtimeTicks = _markers.MediaMtimeTicks,
+            Markers = _markers.Markers.Select(m => new Marker
+            {
+                Id = m.Id,
+                TimeUs = m.TimeUs,
+                Color = m.Color,
+                Note = m.Note,
+                CreatedAt = m.CreatedAt,
+            }).ToList(),
+        };
+
+        // Release all open FFmpeg handles on the target file so atomic replacement succeeds.
+        var oldPlayer = _player; _player = null;
+        var oldBraw = _brawPlayer; _brawPlayer = null;
+        DisposeWaveformBuilder();
+        DisposeThumbnailer();
+
+        bool hudShown = false;
+        var hudDelayTimer = CreateTimer(TimeSpan.FromMilliseconds(250), () =>
+        {
+            if (_embeddingInProgress && !_closing)
+            {
+                hudShown = true;
+                ShowHud(MarkerGlyph, Loc.T("markers.embedding"), sticky: true);
+            }
+        });
+        hudDelayTimer.Start();
+
+        try
+        {
+            await Task.Run(() =>
+            {
+                try { oldPlayer?.Dispose(); } catch { }
+                try { oldBraw?.Dispose(); } catch { }
+                MarkerStore.EmbedIntoMedia(targetPath, snapshot, durUs);
+            });
+        }
+        finally
+        {
+            hudDelayTimer.Stop();
+            _embeddingInProgress = false;
+            if (hudShown && !_closing)
+                FadeOutHud();
+        }
+    }
+
+    private async Task EmbedPendingMarkersAndCloseAsync()
+    {
+        await EmbedPendingMarkersAsync();
+        if (!_closing) Close();
+    }
+
+    private async Task EmbedPendingMarkersThenOpenAsync(string nextPath)
+    {
+        await EmbedPendingMarkersAsync();
+        if (!_closing) OpenPath(nextPath);
     }
 
     public void WakeFromWarmStart(string? path)
