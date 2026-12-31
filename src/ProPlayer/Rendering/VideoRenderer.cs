@@ -109,9 +109,13 @@ public sealed class VideoRenderer : IDisposable
     public void SetViewTransform(float zoom, float panX, float panY)
     {
         float clampedZoom = float.IsFinite(zoom) ? Math.Clamp(zoom, MinZoom, MaxZoom) : 1f;
+        float nextPanX = float.IsFinite(panX) ? panX : 0f;
+        float nextPanY = float.IsFinite(panY) ? panY : 0f;
+        if (MathF.Abs(clampedZoom - _zoom) > 1e-4f || MathF.Abs(nextPanX - _panX) > 0.05f || MathF.Abs(nextPanY - _panY) > 0.05f)
+            _dirty = true;
         _zoom = clampedZoom;
-        _panX = float.IsFinite(panX) ? panX : 0f;
-        _panY = float.IsFinite(panY) ? panY : 0f;
+        _panX = nextPanX;
+        _panY = nextPanY;
         ClampPan();
     }
 
@@ -165,14 +169,28 @@ public sealed class VideoRenderer : IDisposable
     private float _blurBottomOpacity = 1f;
     private GlassRegion _glassPrimary, _glassSecondary, _glassTopPill, _glassHud, _glassWaveform;
     private bool _blurEnabled = true;
+    private bool _dirty = true;
 
-    public void SetBlurEnabled(bool enabled) => _blurEnabled = enabled;
+    public void MarkDirty() => _dirty = true;
+
+    public void SetBlurEnabled(bool enabled)
+    {
+        if (_blurEnabled == enabled) return;
+        _blurEnabled = enabled;
+        _dirty = true;
+    }
 
     public void SetChromeBlur(int topPixels, int bottomPixels, float bottomOpacity = 1f)
     {
-        _blurTopPx = Math.Max(0, topPixels);
-        _blurBottomPx = Math.Max(0, bottomPixels);
-        _blurBottomOpacity = Math.Clamp(bottomOpacity, 0f, 1f);
+        int top = Math.Max(0, topPixels);
+        int bot = Math.Max(0, bottomPixels);
+        float op = Math.Clamp(bottomOpacity, 0f, 1f);
+        if (_blurTopPx == top && _blurBottomPx == bot && MathF.Abs(_blurBottomOpacity - op) < 0.0005f)
+            return;
+        _blurTopPx = top;
+        _blurBottomPx = bot;
+        _blurBottomOpacity = op;
+        _dirty = true;
     }
 
     public void SetGlassRegions(
@@ -182,14 +200,26 @@ public sealed class VideoRenderer : IDisposable
         GlassRegion hud = default,
         GlassRegion waveform = default)
     {
+        if (_glassPrimary == primary && _glassSecondary == secondary &&
+            _glassTopPill == topPill && _glassHud == hud && _glassWaveform == waveform)
+            return;
         _glassPrimary = primary;
         _glassSecondary = secondary;
         _glassTopPill = topPill;
         _glassHud = hud;
         _glassWaveform = waveform;
+        _dirty = true;
     }
 
-    public void SetCheckerboard(bool on) => _checkerboard = on;
+    public void SetCheckerboard(bool on)
+    {
+        if (_checkerboard == on) return;
+        _checkerboard = on;
+        _dirty = true;
+    }
+
+    private static bool IsRegionVisible(in GlassRegion r) =>
+        r.Width > 0f && r.Height > 0f && r.Opacity > 0.001f;
 
     public void SetLut(Lut3D? lut)
     {
@@ -205,6 +235,7 @@ public sealed class VideoRenderer : IDisposable
             _lutSize = 0;
             _lutDomainMin = Vector3.Zero;
             _lutDomainMax = Vector3.One;
+            _dirty = true;
             UpdateSwapChainColorSpace();
             return;
         }
@@ -244,6 +275,7 @@ public sealed class VideoRenderer : IDisposable
         _lutSize = size;
         _lutDomainMin = lut.DomainMin;
         _lutDomainMax = lut.DomainMax;
+        _dirty = true;
         UpdateSwapChainColorSpace();
     }
 
@@ -330,6 +362,7 @@ public sealed class VideoRenderer : IDisposable
 
         proj.Width = pixelWidth;
         proj.Height = pixelHeight;
+        _dirty = true;
     }
 
     public void RemoveProjector(int id)
@@ -360,6 +393,7 @@ public sealed class VideoRenderer : IDisposable
         _colorTrc = info.ColorTrc;
         _rotation = info.Rotation / 90;
         HasFrame = false;
+        _dirty = true;
         UpdateSwapChainColorSpace();
     }
 
@@ -597,6 +631,7 @@ public sealed class VideoRenderer : IDisposable
         _height = pixelHeight;
         ClampPan();
         CreateSceneTargets();
+        _dirty = true;
     }
 
     public void Upload(VideoFrame frame)
@@ -657,6 +692,7 @@ public sealed class VideoRenderer : IDisposable
 
 
         HasFrame = true;
+        _dirty = true;
     }
 
     private ID3D11Texture2D EnsureTexture(int slot, int w, int h, Format format)
@@ -692,41 +728,60 @@ public sealed class VideoRenderer : IDisposable
 
     public void Render()
     {
-        if (!_initialized || _sceneRtv is null) return;
+        if (!_initialized || _sceneRtv is null || !_dirty) return;
+        _dirty = false;
 
         bool transparentAlpha = HasFrame && _hasAlpha && !_checkerboard;
         bool hasVideo = HasFrame && _videoW > 0 && _videoH > 0;
+        var clearColor = transparentAlpha ? new Color4(0f, 0f, 0f, 0f) : new Color4(0.035f, 0.035f, 0.042f, 1f);
 
-        // 1) video goes into an offscreen scene texture
-        _context.OMSetRenderTargets(_sceneRtv, null!);
-        _context.OMSetBlendState(null);
-        _context.ClearRenderTargetView(
-            _sceneRtv,
-            transparentAlpha ? new Color4(0f, 0f, 0f, 0f) : new Color4(0.035f, 0.035f, 0.042f, 1f));
+        bool anyBlurVisible = _blurEnabled && (
+            _blurTopPx > 0 ||
+            (_blurBottomPx > 0 && _blurBottomOpacity > 0.001f) ||
+            IsRegionVisible(_glassPrimary) ||
+            IsRegionVisible(_glassSecondary) ||
+            IsRegionVisible(_glassTopPill) ||
+            IsRegionVisible(_glassHud) ||
+            IsRegionVisible(_glassWaveform));
 
-        if (hasVideo)
+        if (!anyBlurVisible)
         {
-            ClampPan();
-            DrawVideoPass(_width, _height, _zoom, _panX, _panY, _checkerboard, forceOpaqueBlack: false);
+            // Fast path: draw directly to swapchain backbuffer — zero offscreen copy, zero Gaussian blur passes!
+            _context.OMSetRenderTargets(_rtv, null!);
+            _context.OMSetBlendState(null);
+            _context.ClearRenderTargetView(_rtv, clearColor);
+
+            if (hasVideo)
+            {
+                ClampPan();
+                DrawVideoPass(_width, _height, _zoom, _panX, _panY, _checkerboard, forceOpaqueBlack: false);
+            }
         }
-
-        if (_blurEnabled)
+        else
         {
+            // 1) video goes into an offscreen scene texture
+            _context.OMSetRenderTargets(_sceneRtv, null!);
+            _context.OMSetBlendState(null);
+            _context.ClearRenderTargetView(_sceneRtv, clearColor);
+
+            if (hasVideo)
+            {
+                ClampPan();
+                DrawVideoPass(_width, _height, _zoom, _panX, _panY, _checkerboard, forceOpaqueBlack: false);
+            }
+
             // 2) quarter-res dual-pass 9-tap separable optical Gaussian blur (silky-smooth, zero pixel blocks)
             Blit(_sceneSrv!, _blurARtv, 0, 0, _blurAW, _blurAH, 1f / _blurAW, 1f / _blurAH);
             BlitGaussian(_blurASrv!, _blurBRtv!, _blurAW, _blurAH, 1.6f / _blurAW, 0f);
             BlitGaussian(_blurBSrv!, _blurARtv!, _blurAW, _blurAH, 0f, 1.6f / _blurAH);
             BlitGaussian(_blurASrv!, _blurBRtv!, _blurAW, _blurAH, 3.2f / _blurAW, 0f);
             BlitGaussian(_blurBSrv!, _blurARtv!, _blurAW, _blurAH, 0f, 3.2f / _blurAH);
-        }
 
-        // 3) present the sharp scene (direct overwrite to preserve premultiplied alpha 0..1)
-        _context.OMSetRenderTargets(_rtv, null!);
-        _context.OMSetBlendState(null);
-        Blit(_sceneSrv!, null, 0, 0, _width, _height, 1f / _width, 1f / _height);
+            // 3) present the sharp scene (direct overwrite to preserve premultiplied alpha 0..1)
+            _context.OMSetRenderTargets(_rtv, null!);
+            _context.OMSetBlendState(null);
+            Blit(_sceneSrv!, null, 0, 0, _width, _height, 1f / _width, 1f / _height);
 
-        if (_blurEnabled)
-        {
             // 4) frosted strips behind the top/bottom chrome (alpha-graded, no hard edge)
             if (_blurTopPx > 0)
                 Blit(_blurASrv!, null, 0, 0, _width, _blurTopPx, 1f / _width, 1f / _height, useAlphaBlend: true);
@@ -750,7 +805,8 @@ public sealed class VideoRenderer : IDisposable
         // 6) zero-copy clean projector outputs (submit without waiting on extra vsync)
         RenderProjectors(hasVideo);
 
-        _swapChain.Present(1u, PresentFlags.None);
+        // Present(0): CompositionTarget.Rendering is already paced by DWM VSync; avoid blocking UI thread.
+        _swapChain.Present(0u, PresentFlags.None);
     }
 
     private void DrawVideoPass(int targetW, int targetH, float zoom, float panX, float panY,

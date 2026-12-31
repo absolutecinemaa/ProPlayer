@@ -52,8 +52,9 @@ jobs:
           if (Test-Path $thumbDll) {
             Copy-Item $thumbDll $natives -Force
           }
-          Copy-Item 'third_party/ffmpeg/bin/av*.dll' $natives -Force
-          Copy-Item 'third_party/ffmpeg/bin/sw*.dll' $natives -Force
+          foreach ($pat in @('avcodec-*.dll', 'avformat-*.dll', 'avutil-*.dll', 'swresample-*.dll', 'swscale-*.dll')) {
+            Copy-Item "third_party/ffmpeg/bin/$pat" $natives -Force
+          }
 
       - name: Build ProPlayer (.NET 8 Release x64)
         shell: pwsh

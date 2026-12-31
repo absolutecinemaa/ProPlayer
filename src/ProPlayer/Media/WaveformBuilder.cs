@@ -96,8 +96,8 @@ public sealed class WaveformBuilder : IDisposable
             handle = FfShim.ffp_create();
             if (handle == IntPtr.Zero) return;
 
-            // Software open; audio-only extraction never touches D3D11VA.
-            if (FfShim.ffp_open(handle, path, 0) < 0) return;
+            // Audio-only open discards all video/subtitle streams at demuxer level (zero video RAM accumulation).
+            if (FfShim.ffp_open_audio_only(handle, path) < 0) return;
 
             FfShim.ffp_get_info(handle, out var info);
             if (info.NbAudioStreams <= 0) return;

@@ -152,6 +152,10 @@ FFSHIM_API int32_t ffp_grab_bgra(void* h, int64_t us, int32_t out_w, int32_t out
  * Pass out == NULL to query the required byte size. Returns byte size (>0) or 0 if none. */
 FFSHIM_API int32_t ffp_read_attached_pic(const char* utf8_path, uint8_t* out, int32_t max_bytes);
 
+/* Open only the best audio stream (discarding all video/subtitle packets at demuxer level).
+ * Used by background waveform extraction so video packets never accumulate in RAM. */
+FFSHIM_API int32_t ffp_open_audio_only(void* h, const char* path);
+
 #ifdef __cplusplus
 }
 #endif

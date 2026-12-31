@@ -326,7 +326,7 @@ static int32_t open_decoder(FFP* f, int stream_index, AVCodecContext** out_dec, 
     return 0;
 }
 
-int32_t ffp_open(void* h, const char* path, int32_t hw)
+static int32_t open_internal(void* h, const char* path, int32_t hw, int32_t audio_only)
 {
     FFP* f = (FFP*)h;
     if (!f || !path) return AVERROR(EINVAL);
@@ -350,20 +350,29 @@ int32_t ffp_open(void* h, const char* path, int32_t hw)
     /* Skip embedded album art (AV_DISPOSITION_ATTACHED_PIC) so audio files with cover art
      * are opened in audio mode rather than treated as 1-frame video files. */
     f->vstream = -1;
-    int best_v = av_find_best_stream(f->fmt, AVMEDIA_TYPE_VIDEO, -1, -1, NULL, 0);
-    if (best_v >= 0 && !(f->fmt->streams[best_v]->disposition & AV_DISPOSITION_ATTACHED_PIC)) {
-        f->vstream = best_v;
-    } else {
-        for (unsigned i = 0; i < f->fmt->nb_streams; i++) {
-            AVStream* st = f->fmt->streams[i];
-            if (st->codecpar->codec_type == AVMEDIA_TYPE_VIDEO &&
-                !(st->disposition & AV_DISPOSITION_ATTACHED_PIC)) {
-                f->vstream = (int)i;
-                break;
+    if (!audio_only) {
+        int best_v = av_find_best_stream(f->fmt, AVMEDIA_TYPE_VIDEO, -1, -1, NULL, 0);
+        if (best_v >= 0 && !(f->fmt->streams[best_v]->disposition & AV_DISPOSITION_ATTACHED_PIC)) {
+            f->vstream = best_v;
+        } else {
+            for (unsigned i = 0; i < f->fmt->nb_streams; i++) {
+                AVStream* st = f->fmt->streams[i];
+                if (st->codecpar->codec_type == AVMEDIA_TYPE_VIDEO &&
+                    !(st->disposition & AV_DISPOSITION_ATTACHED_PIC)) {
+                    f->vstream = (int)i;
+                    break;
+                }
             }
         }
     }
     f->astream = av_find_best_stream(f->fmt, AVMEDIA_TYPE_AUDIO, -1, -1, NULL, 0);
+    if (audio_only) {
+        /* Discard all non-selected streams at demuxer level so video packets are never buffered. */
+        for (unsigned i = 0; i < f->fmt->nb_streams; i++) {
+            if ((int)i != f->astream)
+                f->fmt->streams[i]->discard = AVDISCARD_ALL;
+        }
+    }
     if (f->vstream < 0 && f->astream < 0) {
         snprintf(f->err, sizeof(f->err), "no video or audio stream");
         ffp_close(f);
@@ -520,6 +529,16 @@ int32_t ffp_open(void* h, const char* path, int32_t hw)
     f->video_skip_count = 0;
     f->audio_skip_until_us = -1;
     return 0;
+}
+
+int32_t ffp_open(void* h, const char* path, int32_t hw)
+{
+    return open_internal(h, path, hw, 0);
+}
+
+int32_t ffp_open_audio_only(void* h, const char* path)
+{
+    return open_internal(h, path, 0, 1);
 }
 
 void ffp_close(void* h)

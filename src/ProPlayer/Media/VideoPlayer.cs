@@ -1,4 +1,5 @@
 using System.Diagnostics;
+using System.Runtime;
 using System.Runtime.InteropServices;
 using System.Text;
 
@@ -19,11 +20,12 @@ public sealed class VideoPlayer : IDisposable
 
     private const int DefaultMaxQueuedFrames = 6;
     private const int SlowMaxQueuedFrames = 24;
-    private const int DefaultAudioTargetMs = 350;
+    private const int DefaultAudioTargetMs = 900;
     private const int SlowAudioTargetMs = 1500;
     private const int DefaultRebufferResumeFrames = 8;
     private const int DefaultRebufferResumeAudioMs = 600;
     private const double SlowCallPromoteMs = 350.0;
+    private const int SlowCallPromoteStreak = 3;
     private const int AvErrorEagain = -11; // verified by _Static_assert in ffshim.c
 
     private readonly record struct QueuedFrame(VideoFrame Frame, int LoopIndex);
@@ -31,7 +33,10 @@ public sealed class VideoPlayer : IDisposable
 
     private readonly object _lock = new();
     private readonly object _audioStateLock = new();
+    private readonly object _poolLock = new();
+    private readonly Stack<VideoFrame> _framePool = new();
     private readonly Queue<QueuedFrame> _frames = new();
+    private int _consecutiveSlowFrames;
     private readonly Queue<LoopBoundary> _pendingLoopStarts = new();
     private double _maxQueuedPtsUs;
     private volatile bool _loopEnabled;
@@ -476,6 +481,7 @@ public sealed class VideoPlayer : IDisposable
             }
             audio?.Play(fromUs);
         }
+        try { GCSettings.LatencyMode = GCLatencyMode.SustainedLowLatency; } catch { }
     }
 
     public void Pause()
@@ -499,6 +505,7 @@ public sealed class VideoPlayer : IDisposable
             }
             audio?.Pause(cur);
         }
+        try { GCSettings.LatencyMode = GCLatencyMode.Interactive; } catch { }
     }
 
     public void SetPlaybackRate(float rate)
@@ -702,7 +709,7 @@ public sealed class VideoPlayer : IDisposable
             }
 
             while (_frames.Count > 0 && _frames.Peek().LoopIndex < _activeLoopIndex)
-                _frames.Dequeue();
+                ReturnFrame(_frames.Dequeue().Frame);
 
             if (_frames.Count == 0)
             {
@@ -914,14 +921,21 @@ public sealed class VideoPlayer : IDisposable
 
             int curGen;
             int curLoopIndex;
+            bool needAudioPump = false;
             lock (_lock)
             {
                 while (!_stop && _seekRequest < 0 && _audioSwitchRequest is null && _audioDeviceSwitchRequest is null && _subtitleRequest is null
                        && _frames.Count >= _maxQueuedFrames)
                 {
+                    // Never starve audio while the video queue is full (e.g. UI temporarily busy/resizing).
+                    if (_audio is not null && !_audioEof && _audio.BufferedMs < _audioTargetMs * 0.6)
+                    {
+                        needAudioPump = true;
+                        break;
+                    }
                     Monitor.Wait(_lock, 20);
                 }
-                if (_stop || _seekRequest >= 0 || _audioSwitchRequest is not null || _audioDeviceSwitchRequest is not null || _subtitleRequest is not null)
+                if (_stop || needAudioPump || _seekRequest >= 0 || _audioSwitchRequest is not null || _audioDeviceSwitchRequest is not null || _subtitleRequest is not null)
                     continue;
                 curGen = _seekGen;
                 curLoopIndex = _decodeLoopIndex;
@@ -929,14 +943,24 @@ public sealed class VideoPlayer : IDisposable
 
             long vt0 = !_slowSource ? Stopwatch.GetTimestamp() : 0;
             int r = FfShim.ffp_next_frame(_h, out var f);
-            if (vt0 != 0 && Stopwatch.GetElapsedTime(vt0).TotalMilliseconds > SlowCallPromoteMs)
-                PromoteSlowSource();
+            if (vt0 != 0)
+            {
+                if (Stopwatch.GetElapsedTime(vt0).TotalMilliseconds > SlowCallPromoteMs)
+                {
+                    if (++_consecutiveSlowFrames >= SlowCallPromoteStreak)
+                        PromoteSlowSource();
+                }
+                else
+                {
+                    _consecutiveSlowFrames = 0;
+                }
+            }
 
             if (r == 1)
             {
                 _videoReadErrors = 0;
                 _videoEof = false;
-                EnqueueFrame(CopyFrame(f), curGen, curLoopIndex);
+                EnqueueFrame(RentAndCopyFrame(f), curGen, curLoopIndex);
                 TryExitBuffering();
 
                 _decodeCount++;
@@ -1562,35 +1586,77 @@ public sealed class VideoPlayer : IDisposable
         _decodedFramesInLoop = 0;
     }
 
+    /// <summary>Returns a consumed VideoFrame back to the bounded pool to avoid LOH churn.</summary>
+    public void ReturnFrame(VideoFrame? frame)
+    {
+        if (frame is null || _stop) return;
+        lock (_poolLock)
+        {
+            if (_framePool.Count < _maxQueuedFrames + 4)
+                _framePool.Push(frame);
+        }
+    }
+
+    private VideoFrame RentAndCopyFrame(in FfShim.Frame f)
+    {
+        VideoFrame? reused = null;
+        lock (_poolLock)
+        {
+            if (_framePool.Count > 0)
+                reused = _framePool.Pop();
+        }
+        CopyFrameInto(ref reused, f);
+        return reused!;
+    }
+
     private void EnqueueFrame(VideoFrame frame, int expectedSeekGen, int loopIndex)
     {
+        bool rejected = false;
         lock (_lock)
         {
-            if (_stop || _seekGen != expectedSeekGen) return;
-            if (_frames.Count == 0 || (loopIndex == _decodeLoopIndex && frame.PtsUs > _maxQueuedPtsUs))
-                _maxQueuedPtsUs = frame.PtsUs;
-            if (loopIndex == _decodeLoopIndex)
+            if (_stop || _seekGen != expectedSeekGen)
             {
-                _decodedFramesInLoop++;
-                if (frame.PtsUs >= _lastDecodedPtsUs)
-                {
-                    _lastDecodedPtsUs = frame.PtsUs;
-                    if (frame.DurationUs > 0) _lastDecodedDurUs = frame.DurationUs;
-                }
+                rejected = true;
             }
-            _frames.Enqueue(new QueuedFrame(frame, loopIndex));
-            Monitor.PulseAll(_lock);
+            else
+            {
+                if (_frames.Count == 0 || (loopIndex == _decodeLoopIndex && frame.PtsUs > _maxQueuedPtsUs))
+                    _maxQueuedPtsUs = frame.PtsUs;
+                if (loopIndex == _decodeLoopIndex)
+                {
+                    _decodedFramesInLoop++;
+                    if (frame.PtsUs >= _lastDecodedPtsUs)
+                    {
+                        _lastDecodedPtsUs = frame.PtsUs;
+                        if (frame.DurationUs > 0) _lastDecodedDurUs = frame.DurationUs;
+                    }
+                }
+                _frames.Enqueue(new QueuedFrame(frame, loopIndex));
+                Monitor.PulseAll(_lock);
+            }
         }
+        if (rejected) ReturnFrame(frame);
     }
 
     private void DropQueued()
     {
+        List<VideoFrame>? dropped = null;
         lock (_lock)
         {
-            _frames.Clear();
+            if (_frames.Count > 0)
+            {
+                dropped = new List<VideoFrame>(_frames.Count);
+                while (_frames.Count > 0)
+                    dropped.Add(_frames.Dequeue().Frame);
+            }
             _maxQueuedPtsUs = 0;
             ResetLoopStateLocked();
             Monitor.PulseAll(_lock);
+        }
+        if (dropped is not null)
+        {
+            for (int i = 0; i < dropped.Count; i++)
+                ReturnFrame(dropped[i]);
         }
     }
 
@@ -1653,30 +1719,40 @@ public sealed class VideoPlayer : IDisposable
             var buffer = target.Planes[p];
             int linesize = f.Linesize[p];
             long src = f.Data[p];
-            if (src == 0)
-            {
-                Array.Clear(buffer);
-            }
-            else if (linesize < 0)
-            {
-                for (int y = 0; y < ph; y++)
-                {
-                    var rowPtr = (IntPtr)(src + (long)(ph - 1 - y) * -linesize);
-                    Marshal.Copy(rowPtr, buffer, y * pitch, pitch);
-                }
-            }
-            else
-            {
-                for (int y = 0; y < ph; y++)
-                {
-                    var rowPtr = (IntPtr)(src + (long)y * linesize);
-                    Marshal.Copy(rowPtr, buffer, y * pitch, pitch);
-                }
-            }
+            CopyPlaneFast(src, linesize, buffer, pitch, ph);
 
             target.RowPitch[p] = pitch;
             target.PlaneWidth[p] = pw;
             target.PlaneHeight[p] = ph;
+        }
+    }
+
+    private static unsafe void CopyPlaneFast(long src, int linesize, byte[] buffer, int pitch, int ph)
+    {
+        int need = pitch * ph;
+        if (src == 0)
+        {
+            Array.Clear(buffer, 0, need);
+            return;
+        }
+
+        fixed (byte* dstBase = buffer)
+        {
+            if (linesize == pitch)
+            {
+                Buffer.MemoryCopy((void*)src, dstBase, need, need);
+            }
+            else if (linesize < 0)
+            {
+                long stride = -(long)linesize;
+                for (int y = 0; y < ph; y++)
+                    Buffer.MemoryCopy((void*)(src + (long)(ph - 1 - y) * stride), dstBase + (long)y * pitch, pitch, pitch);
+            }
+            else
+            {
+                for (int y = 0; y < ph; y++)
+                    Buffer.MemoryCopy((void*)(src + (long)y * linesize), dstBase + (long)y * pitch, pitch, pitch);
+            }
         }
     }
 
@@ -1737,32 +1813,7 @@ public sealed class VideoPlayer : IDisposable
             int linesize = f.Linesize[p];
             long src = f.Data[p];
 
-            if (src == 0)
-            {
-                vf.Planes[p] = buffer;
-                vf.RowPitch[p] = pitch;
-                vf.PlaneWidth[p] = pw;
-                vf.PlaneHeight[p] = ph;
-                continue;
-            }
-
-            if (linesize < 0)
-            {
-                // Bottom-up image: copy rows in reverse order.
-                for (int y = 0; y < ph; y++)
-                {
-                    var rowPtr = (IntPtr)(src + (long)(ph - 1 - y) * -linesize);
-                    Marshal.Copy(rowPtr, buffer, y * pitch, pitch);
-                }
-            }
-            else
-            {
-                for (int y = 0; y < ph; y++)
-                {
-                    var rowPtr = (IntPtr)(src + (long)y * linesize);
-                    Marshal.Copy(rowPtr, buffer, y * pitch, pitch);
-                }
-            }
+            CopyPlaneFast(src, linesize, buffer, pitch, ph);
 
             vf.Planes[p] = buffer;
             vf.RowPitch[p] = pitch;
@@ -1838,7 +1889,12 @@ public sealed class VideoPlayer : IDisposable
             _maxQueuedPtsUs = 0;
             ResetLoopStateLocked();
         }
+        lock (_poolLock)
+        {
+            _framePool.Clear();
+        }
         _audio?.Dispose();
         _audio = null;
+        try { GCSettings.LatencyMode = GCLatencyMode.Interactive; } catch { }
     }
 }

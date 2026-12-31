@@ -128,7 +128,7 @@ public sealed partial class MainWindow : Window
     private readonly List<ProjectorWindow> _projectors = new();
     private bool _projectorsRestored;
 
-    private readonly SmtcService _smtc;
+    private SmtcService? _smtc;
     private TaskbarStatusService? _taskbar;
     private VideoRenderer? _renderer;
     private VideoPlayer? _player;
@@ -337,31 +337,8 @@ public sealed partial class MainWindow : Window
             if (File.Exists(photoIco))
                 try { AppWindow.SetIcon(photoIco); } catch { }
         }
-        _taskbar = new TaskbarStatusService(hwnd);
-        _smtc = new SmtcService(hwnd, DispatcherQueue);
-        _smtc.PlayRequested += (_, _) => { if (HasActiveMedia && !IsAnyPlaying) TogglePlay(); };
-        _smtc.PauseRequested += (_, _) => { if (IsAnyPlaying) TogglePlay(); };
-        _smtc.StopRequested += (_, _) =>
-        {
-            if (_brawPlayer is not null)
-            {
-                _brawPlayer.Pause();
-                _brawPlayer.Seek(0);
-                SetPlayButtonState(false);
-                _smtc.SetPlaybackState(false, true);
-                _taskbar?.SetPlaybackState(hasMedia: true, isPlaying: false);
-            }
-            else if (_player is not null)
-            {
-                _player.Pause();
-                _player.Seek(0);
-                SetPlayButtonState(false);
-                _smtc.SetPlaybackState(false, true);
-                _taskbar?.SetPlaybackState(hasMedia: true, isPlaying: false);
-            }
-        };
-        _smtc.NextRequested += (_, _) => { if (_isPhoto) StepPhoto(1); else SeekBy(5_000_000); };
-        _smtc.PreviousRequested += (_, _) => { if (_isPhoto) StepPhoto(-1); else SeekBy(-5_000_000); };
+        // Defer COM shell integrations (ITaskbarList3 & SMTC) until after first paint so HWND appears faster.
+        DispatcherQueue.TryEnqueue(Microsoft.UI.Dispatching.DispatcherQueuePriority.Low, () => InitDeferredShellServices(hwnd));
         _hasAcrylicBackdrop = !_settings.SolidFillUi;
         if (_hasAcrylicBackdrop)
         {
@@ -928,7 +905,7 @@ public sealed partial class MainWindow : Window
                 _brawPlayer.Pause();
                 _brawPlayer.SetPosition(dur);
                 SetPlayButtonState(playing: false);
-                _smtc.SetPlaybackState(false, true);
+                _smtc?.SetPlaybackState(false, true);
                 _taskbar?.SetPlaybackState(hasMedia: true, isPlaying: false);
                 ShowChrome();
             }
@@ -946,12 +923,19 @@ public sealed partial class MainWindow : Window
             if (seekGen != _lastSeekGen)
             {
                 _lastSeekGen = seekGen;
-                _next = null;
+                if (_next is not null)
+                {
+                    if (!ReferenceEquals(_next, _shown) && !ReferenceEquals(_next, _uploaded))
+                        _player.ReturnFrame(_next);
+                    _next = null;
+                }
             }
 
             if (_next is null) _player.TryTakeFrame(out _next);
             while (_next is not null && _next.PtsUs <= pos + 800)
             {
+                if (_shown is not null && !ReferenceEquals(_shown, _uploaded))
+                    _player.ReturnFrame(_shown);
                 _shown = _next;
                 _next = null;
                 if (!_player.TryTakeFrame(out _next)) break;
@@ -959,8 +943,11 @@ public sealed partial class MainWindow : Window
 
             if (_renderer is not null && _shown is not null && !ReferenceEquals(_shown, _uploaded))
             {
+                var prevUploaded = _uploaded;
                 _renderer.Upload(_shown);
                 _uploaded = _shown;
+                if (prevUploaded is not null && !ReferenceEquals(prevUploaded, _shown))
+                    _player.ReturnFrame(prevUploaded);
             }
 
             if (!_loopEnabled && _player.IsPlaying && _player.DurationUs > 0 && pos >= _player.DurationUs - 1500)
@@ -968,7 +955,7 @@ public sealed partial class MainWindow : Window
                 _player.Pause();
                 _player.SetPosition(_player.DurationUs);
                 SetPlayButtonState(playing: false);
-                _smtc.SetPlaybackState(false, true);
+                _smtc?.SetPlaybackState(false, true);
                 _taskbar?.SetPlaybackState(hasMedia: true, isPlaying: false);
                 ShowChrome();
             }
@@ -1008,6 +995,14 @@ public sealed partial class MainWindow : Window
             return;
         }
         TitleButton.Background = _settings.SolidFillUi ? SolidFillBarBrush : FloatingBarBrush;
+
+        // Fast path: when all chrome, drawer and video waveform are hidden, skip TransformToVisual() completely.
+        if (_chromeOpacity <= 0.001f && _drawerOpacity <= 0.001f && VideoWaveformBox.Visibility != Visibility.Visible)
+        {
+            _renderer.SetChromeBlur(0, 0, 0f);
+            _renderer.SetGlassRegions(default, default);
+            return;
+        }
 
         double scaleX = VideoPanel.CompositionScaleX;
         double scaleY = VideoPanel.CompositionScaleY;
@@ -1702,8 +1697,8 @@ public sealed partial class MainWindow : Window
 
             bp.Play();
             SetPlayButtonState(bp.IsPlaying);
-            _smtc.SetMedia(name, info.ShortLabel, isAudioOnly: false);
-            _smtc.SetPlaybackState(bp.IsPlaying, hasMedia: true);
+            _smtc?.SetMedia(name, info.ShortLabel, isAudioOnly: false);
+            _smtc?.SetPlaybackState(bp.IsPlaying, hasMedia: true);
             _taskbar?.SetPlaybackState(hasMedia: true, isPlaying: bp.IsPlaying);
 
             RecentStore.Add(path);
@@ -1793,9 +1788,9 @@ public sealed partial class MainWindow : Window
             VideoWaveformView.Reset();
             VideoWaveformBox.Visibility = Visibility.Collapsed;
 
-            _brawPlayer?.Dispose();
+            DisposePlayerAsync(_brawPlayer);
             _brawPlayer = null;
-            _player?.Dispose();
+            DisposePlayerAsync(_player);
             var player = opened.Player;
             _player = player;
             player.LoopEnabled = _loopEnabled;
@@ -1915,20 +1910,14 @@ public sealed partial class MainWindow : Window
             {
                 AudioPlaceholder.Visibility = Visibility.Collapsed;
                 VideoPanel.Visibility = Visibility.Visible;
-                if (profile.IsSlow)
-                {
-                    DisposeThumbnailer();
-                    _thumbCache.Clear();
-                    ThumbImage.Source = null;
-                    _thumbWantedUs = -1;
-                    _pendingThumbPath = path;
-                    _pendingThumbW = info.Width;
-                    _pendingThumbH = info.Height;
-                }
-                else
-                {
-                    SetupThumbnailer(path, info.Width, info.Height);
-                }
+                // Always initialize Thumbnailer lazily on first Timeline hover so startup never opens a second FFmpeg instance.
+                DisposeThumbnailer();
+                _thumbCache.Clear();
+                ThumbImage.Source = null;
+                _thumbWantedUs = -1;
+                _pendingThumbPath = path;
+                _pendingThumbW = info.Width;
+                _pendingThumbH = info.Height;
                 if (!windowSized)
                     ApplyWindowSize((double)info.DisplayWidth / Math.Max(1, info.DisplayHeight));
                 SyncTimelineMarkers();
@@ -1986,8 +1975,8 @@ public sealed partial class MainWindow : Window
             player.Play();
             SetPlayButtonState(player.IsPlaying);
 
-            _smtc.SetMedia(name, info.ShortLabel, isAudioOnly: !info.HasVideo);
-            _smtc.SetPlaybackState(player.IsPlaying, hasMedia: true);
+            _smtc?.SetMedia(name, info.ShortLabel, isAudioOnly: !info.HasVideo);
+            _smtc?.SetPlaybackState(player.IsPlaying, hasMedia: true);
             _taskbar?.SetPlaybackState(hasMedia: true, isPlaying: player.IsPlaying);
             if (info.HasVideo && !profile.IsSlow)
             {
@@ -2001,7 +1990,7 @@ public sealed partial class MainWindow : Window
                     DispatcherQueue.TryEnqueue(() =>
                     {
                         if (!_closing && !_isPhoto && string.Equals(_currentPath, smtcPath, StringComparison.OrdinalIgnoreCase))
-                            _smtc.SetMedia(smtcName, smtcSubtitle, isAudioOnly: false, t.Pixels, t.Width, t.Height);
+                            _smtc?.SetMedia(smtcName, smtcSubtitle, isAudioOnly: false, t.Pixels, t.Width, t.Height);
                     });
                 });
             }
@@ -2451,8 +2440,8 @@ public sealed partial class MainWindow : Window
 
             if (!_isPhotoWindow)
             {
-                _smtc.SetMedia(name, $"{_photoW}×{_photoH}", isAudioOnly: false);
-                _smtc.SetPlaybackState(false, hasMedia: false);
+                _smtc?.SetMedia(name, $"{_photoW}×{_photoH}", isAudioOnly: false);
+                _smtc?.SetPlaybackState(false, hasMedia: false);
             }
             _taskbar?.SetPlaybackState(hasMedia: false, isPlaying: false);
 
@@ -2881,7 +2870,7 @@ public sealed partial class MainWindow : Window
         }
 
         SetPlayButtonState(playing);
-        _smtc.SetPlaybackState(playing, true);
+        _smtc?.SetPlaybackState(playing, true);
         _taskbar?.SetPlaybackState(hasMedia: true, isPlaying: playing);
         AnimatePlayButtonPulse();
         // Do NOT wake hidden chrome on Space / Pause / Video tap:
@@ -3272,7 +3261,7 @@ public sealed partial class MainWindow : Window
             {
                 _brawPlayer.Pause();
                 SetPlayButtonState(playing: false);
-                _smtc.SetPlaybackState(false, true);
+                _smtc?.SetPlaybackState(false, true);
                 _taskbar?.SetPlaybackState(hasMedia: true, isPlaying: false);
             }
             _next = null;
@@ -3292,7 +3281,7 @@ public sealed partial class MainWindow : Window
         {
             _player.Pause();
             SetPlayButtonState(playing: false);
-            _smtc.SetPlaybackState(false, true);
+            _smtc?.SetPlaybackState(false, true);
             _taskbar?.SetPlaybackState(hasMedia: true, isPlaying: false);
         }
 
@@ -4047,7 +4036,7 @@ public sealed partial class MainWindow : Window
         {
             _brawPlayer.Pause();
             SetPlayButtonState(false);
-            _smtc.SetPlaybackState(false, true);
+            _smtc?.SetPlaybackState(false, true);
             _taskbar?.SetPlaybackState(hasMedia: true, isPlaying: false);
             ShowChrome(keepOpen: true);
         }
@@ -4055,7 +4044,7 @@ public sealed partial class MainWindow : Window
         {
             _player.Pause();
             SetPlayButtonState(false);
-            _smtc.SetPlaybackState(false, true);
+            _smtc?.SetPlaybackState(false, true);
             _taskbar?.SetPlaybackState(hasMedia: true, isPlaying: false);
             ShowChrome(keepOpen: true);
         }
@@ -7771,6 +7760,66 @@ public sealed partial class MainWindow : Window
         wb.Start(path, fallbackDurSec, DispatcherQueue, isSlow);
     }
 
+    private void InitDeferredShellServices(IntPtr hwnd)
+    {
+        if (_closing) return;
+        try
+        {
+            _taskbar ??= new TaskbarStatusService(hwnd);
+            if (_smtc is null && !_isPhotoWindow)
+            {
+                var smtc = new SmtcService(hwnd, DispatcherQueue);
+                smtc.PlayRequested += (_, _) => { if (HasActiveMedia && !IsAnyPlaying) TogglePlay(); };
+                smtc.PauseRequested += (_, _) => { if (IsAnyPlaying) TogglePlay(); };
+                smtc.StopRequested += (_, _) =>
+                {
+                    if (_brawPlayer is not null)
+                    {
+                        _brawPlayer.Pause();
+                        _brawPlayer.Seek(0);
+                        SetPlayButtonState(false);
+                        _smtc?.SetPlaybackState(false, true);
+                        _taskbar?.SetPlaybackState(hasMedia: true, isPlaying: false);
+                    }
+                    else if (_player is not null)
+                    {
+                        _player.Pause();
+                        _player.Seek(0);
+                        SetPlayButtonState(false);
+                        _smtc?.SetPlaybackState(false, true);
+                        _taskbar?.SetPlaybackState(hasMedia: true, isPlaying: false);
+                    }
+                };
+                smtc.NextRequested += (_, _) => { if (_isPhoto) StepPhoto(1); else SeekBy(5_000_000); };
+                smtc.PreviousRequested += (_, _) => { if (_isPhoto) StepPhoto(-1); else SeekBy(-5_000_000); };
+                _smtc = smtc;
+            }
+            if (_mediaOpen && !_isPhoto && _currentPath is not null && ActiveMediaInfo is { } info)
+            {
+                string name = System.IO.Path.GetFileNameWithoutExtension(_currentPath);
+                _smtc?.SetMedia(name, info.ShortLabel, isAudioOnly: !info.HasVideo);
+                _smtc?.SetPlaybackState(IsAnyPlaying, hasMedia: true);
+                _taskbar?.SetPlaybackState(hasMedia: true, isPlaying: IsAnyPlaying);
+            }
+        }
+        catch { }
+    }
+
+    private static void DisposePlayerAsync(IDisposable? player)
+    {
+        if (player is null) return;
+        try
+        {
+            if (player is VideoPlayer vp) vp.Pause();
+            else if (player is BrawPlayer bp) bp.Pause();
+        }
+        catch { }
+        _ = Task.Run(() =>
+        {
+            try { player.Dispose(); } catch { }
+        });
+    }
+
     private void DisposeWaveformBuilder()
     {
         var wb = _waveformBuilder;
@@ -7823,7 +7872,7 @@ public sealed partial class MainWindow : Window
         _player = null;
         _taskbar?.Dispose();
         _taskbar = null;
-        _smtc.Dispose();
+        _smtc?.Dispose();
         _renderer?.Dispose();
         _renderer = null;
         DisposeThumbnailer();

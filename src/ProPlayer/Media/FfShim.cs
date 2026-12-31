@@ -91,6 +91,9 @@ internal static unsafe class FfShim
     public static extern int ffp_open(IntPtr h, [MarshalAs(UnmanagedType.LPUTF8Str)] string path, int hw);
 
     [DllImport(Dll, CallingConvention = CallingConvention.Cdecl)]
+    public static extern int ffp_open_audio_only(IntPtr h, [MarshalAs(UnmanagedType.LPUTF8Str)] string path);
+
+    [DllImport(Dll, CallingConvention = CallingConvention.Cdecl)]
     public static extern void ffp_close(IntPtr h);
 
     [DllImport(Dll, CallingConvention = CallingConvention.Cdecl)]
