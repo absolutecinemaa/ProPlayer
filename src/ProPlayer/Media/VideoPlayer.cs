@@ -1032,6 +1032,7 @@ public sealed class VideoPlayer : IDisposable
         _needAudioAnchor = true;
         _expectedAudioPtsUs = double.NaN;
 
+        double? landedPtsUs = null;
         if (sr >= 0 && _hasVideo)
         {
             // Frame-accurate seek: the demuxer lands on a keyframe, so walk
@@ -1068,7 +1069,9 @@ public sealed class VideoPlayer : IDisposable
 
                 if (nf.PtsUs >= seek - 1000 || guard == 599)
                 {
-                    EnqueueFrame(CopyFrame(nf), seekGen, 0);
+                    var landed = RentAndCopyFrame(nf);
+                    landedPtsUs = landed.PtsUs;
+                    EnqueueFrame(landed, seekGen, 0);
                     enqueued = true;
                     break;
                 }
@@ -1085,6 +1088,7 @@ public sealed class VideoPlayer : IDisposable
             {
                 if (fallback is not null)
                 {
+                    landedPtsUs = fallback.PtsUs;
                     EnqueueFrame(fallback, seekGen, 0);
                 }
                 else if (lastErr == 0 && seek > _startPtsUs)
@@ -1101,24 +1105,34 @@ public sealed class VideoPlayer : IDisposable
                             CopyFrameInto(ref tail, tf);
                         }
                         if (tail is not null)
+                        {
+                            landedPtsUs = tail.PtsUs;
                             EnqueueFrame(tail, seekGen, 0);
+                        }
                     }
                 }
+            }
+            else if (fallback is not null)
+            {
+                ReturnFrame(fallback);
             }
         }
 
         // Only re-anchor the clock and release _seekPending if no newer seek arrived.
+        // When paused on video, snap _pausedUs to the landed frame's exact PTS so OnRendering
+        // always displays the newly decoded frame immediately (never stuck in _next).
+        double anchorUs = (!_playing && landedPtsUs.HasValue) ? landedPtsUs.Value : targetUs;
         lock (_audioStateLock)
         {
             lock (_lock)
             {
                 if (_seekGen != seekGen) return;
-                _baseUs = targetUs;
-                _pausedUs = targetUs;
+                _baseUs = anchorUs;
+                _pausedUs = anchorUs;
                 _buffering = false;
                 if (_playing) _clock.Restart();
             }
-            _audio?.Seek(targetUs);
+            _audio?.Seek(anchorUs);
         }
 
         // Refill audio right away (and anchor clock to its actual decoded PTS).

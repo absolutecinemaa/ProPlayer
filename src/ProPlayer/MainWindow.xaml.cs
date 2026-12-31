@@ -107,6 +107,7 @@ public sealed partial class MainWindow : Window
     private int _holdDir;          // -1 or +1, 0 when idle
     private bool _holdFromKeyboard;
     private bool _holdKeyShift;
+    private bool _holdKeyCtrl;
     private double _holdStartSec;
     private bool _holdShuttleActive;
     private float _holdCurrentSpeed;
@@ -3097,15 +3098,15 @@ public sealed partial class MainWindow : Window
             return;
         }
 
-        // Keyboard arrows while playing: continuous real shuttle 2× -> (+2s) 4× -> (+2s, >5m) 8× -> (+2s, >20m) 16×.
+        // Keyboard arrows while playing: continuous real shuttle 2× -> (+5s) 4× -> (+5s, >5m) 8× -> (+5s, >20m) 16×.
         double holdDur = elapsed - threshold;
         double durSec = ActiveDurationUs / 1_000_000.0;
         float targetSpeed = 2f;
-        if (holdDur >= 6.0 && durSec > 1200.0)
+        if (holdDur >= 15.0 && durSec > 1200.0)
             targetSpeed = 16f;
-        else if (holdDur >= 4.0 && durSec > 300.0)
+        else if (holdDur >= 10.0 && durSec > 300.0)
             targetSpeed = 8f;
-        else if (holdDur >= 2.0)
+        else if (holdDur >= 5.0)
             targetSpeed = 4f;
 
         if (!_holdShuttleActive)
@@ -3275,35 +3276,58 @@ public sealed partial class MainWindow : Window
             _taskbar?.SetPlaybackState(hasMedia: true, isPlaying: false);
         }
 
+        double frameDur = _player.Info.FrameDurationUs > 0 ? _player.Info.FrameDurationUs : 40_000.0;
+
         if (_player.IsPlaying)
         {
-            double frameDur = _player.Info.FrameDurationUs > 0 ? _player.Info.FrameDurationUs : 40_000.0;
             DoSeek(Math.Max(0, _player.PositionUs + direction * frameDur));
             if (withHud)
                 ShowHud(direction > 0 ? StepForwardGlyph : StepBackGlyph, Loc.T(direction > 0 ? "toast.frame_plus" : "toast.frame_minus"));
             return;
         }
 
+        double anchorUs = _shown is not null ? _shown.PtsUs : _player.PositionUs;
+
         if (direction > 0)
         {
-            if (_next is null) _player.TryTakeFrame(out _next);
+            // Skip any queued duplicate frame whose PTS is not strictly ahead of the currently shown frame.
+            while (true)
+            {
+                if (_next is null && !_player.TryTakeFrame(out _next)) break;
+                if (_next is null) break;
+                if (_shown is not null && _next.PtsUs <= _shown.PtsUs + 500)
+                {
+                    if (!ReferenceEquals(_next, _shown) && !ReferenceEquals(_next, _uploaded))
+                        _player.ReturnFrame(_next);
+                    _next = null;
+                    continue;
+                }
+                break;
+            }
+
             if (_next is not null)
             {
+                var prevShown = _shown;
+                var prevUploaded = _uploaded;
                 _shown = _next;
                 _next = null;
                 _player.SetPosition(_shown.PtsUs);
                 _renderer.Upload(_shown);
                 _uploaded = _shown;
+                if (prevShown is not null && !ReferenceEquals(prevShown, _shown))
+                    _player.ReturnFrame(prevShown);
+                if (prevUploaded is not null && !ReferenceEquals(prevUploaded, prevShown) && !ReferenceEquals(prevUploaded, _shown))
+                    _player.ReturnFrame(prevUploaded);
                 UpdateTimeUi(_shown.PtsUs);
                 if (withHud) ShowHud(StepForwardGlyph, Loc.T("toast.frame_plus"));
                 return;
             }
-            DoSeek(_player.PositionUs + _player.Info.FrameDurationUs);
+            DoSeek(anchorUs + frameDur * 0.9);
             if (withHud) ShowHud(StepForwardGlyph, Loc.T("toast.frame_plus"));
         }
         else
         {
-            DoSeek(_player.PositionUs - _player.Info.FrameDurationUs * 1.5);
+            DoSeek(Math.Max(0, anchorUs - frameDur * 1.15));
             if (withHud) ShowHud(StepBackGlyph, Loc.T("toast.frame_minus"));
         }
     }
@@ -6323,6 +6347,8 @@ public sealed partial class MainWindow : Window
 
         bool shift = InputKeyboardSource.GetKeyStateForCurrentThread(VirtualKey.Shift)
             .HasFlag(Windows.UI.Core.CoreVirtualKeyStates.Down);
+        bool ctrl = InputKeyboardSource.GetKeyStateForCurrentThread(VirtualKey.Control)
+            .HasFlag(Windows.UI.Core.CoreVirtualKeyStates.Down);
         int dir = e.Key == VirtualKey.Right ? 1 : -1;
 
         if (_isPhoto)
@@ -6334,10 +6360,11 @@ public sealed partial class MainWindow : Window
 
         if (!HasActiveMedia) return;
 
-        // When paused: single-frame step (or ±1s with Shift) without any 2×/4×/8× acceleration.
+        // When paused: plain arrow = ±1 frame, Ctrl = ±1s, Shift = ±10s (no shuttle acceleration).
         if (!IsAnyPlaying)
         {
-            if (shift) SeekBy(dir * 1_000_000.0, withHud: true);
+            if (shift) SeekBy(dir * 10_000_000.0, withHud: true);
+            else if (ctrl) SeekBy(dir * 1_000_000.0, withHud: true);
             else Step(dir, withHud: true, pauseIfPlaying: false);
             e.Handled = true;
             return;
@@ -6349,6 +6376,7 @@ public sealed partial class MainWindow : Window
             _holdDir = dir;
             _holdFromKeyboard = true;
             _holdKeyShift = shift;
+            _holdKeyCtrl = ctrl;
             _holdStartSec = _animClock.Elapsed.TotalSeconds;
             _holdShuttleActive = false;
             _holdCurrentSpeed = 0f;
@@ -6534,16 +6562,18 @@ public sealed partial class MainWindow : Window
         {
             int dir = _holdDir;
             bool shift = _holdKeyShift;
+            bool ctrl = _holdKeyCtrl;
             bool wasShuttle = _holdShuttleActive;
             EndShuttleIfActive();
             _holdDir = 0;
             _holdFromKeyboard = false;
             _shuttleTimer.Stop();
 
+            // Short tap while playing: plain = ±5s, Ctrl = ±1s, Shift = ±10s.
             if (!wasShuttle && HasActiveMedia && !_isPhoto)
             {
-                if (shift) SeekBy(dir * 1_000_000.0, withHud: true);
-                else Step(dir, withHud: true, pauseIfPlaying: false);
+                double deltaUs = shift ? 10_000_000.0 : (ctrl ? 1_000_000.0 : 5_000_000.0);
+                SeekBy(dir * deltaUs, withHud: true);
             }
             e.Handled = true;
         }
