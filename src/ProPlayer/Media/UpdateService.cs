@@ -16,7 +16,7 @@ public sealed record UpdateInfo(
 /// </summary>
 public static class UpdateService
 {
-    public const string CurrentVersion = "0.9.2";
+    public const string CurrentVersion = "0.9.3";
 
     /// <summary>GitHub repository slug (<c>owner/repo</c>) queried for latest release.</summary>
     public const string RepoSlug = "absolutecinemaa/ProPlayer";

@@ -56,7 +56,7 @@ public sealed partial class MainWindow : Window
     private static readonly float[] SpeedStepPresets = { 0.5f, 0.75f, 1f, 1.25f, 1.5f, 1.75f, 2f };
     private static readonly Regex UrlRegex = new(@"https?://[^\s<>""]+|www\.[^\s<>""]+", RegexOptions.Compiled | RegexOptions.IgnoreCase);
 
-    private enum DrawerTab { Info, Markers, Subtitles }
+    private enum DrawerTab { Markers, Subtitles, Info }
 
     private static readonly Brush FloatingBarBrush = CreateFloatingBarBrush();
     private static readonly SolidColorBrush SolidFillBarBrush = new(Color.FromArgb(0xFA, 0x1A, 0x1C, 0x22));
@@ -88,9 +88,6 @@ public sealed partial class MainWindow : Window
     private readonly DispatcherQueueTimer _hideTimer;
     private readonly DispatcherQueueTimer _cursorHideTimer;
     private bool _cursorHidden;
-    private bool _pointerInWindow;
-    private SubclassProc? _cursorSubclassProc;
-    private readonly List<IntPtr> _cursorSubclassedHwnds = new();
     private readonly DispatcherQueueTimer _toastHideTimer;
     private readonly DispatcherQueueTimer _toastCollapseTimer;
     private readonly DispatcherQueueTimer _hudHoldTimer;
@@ -244,7 +241,12 @@ public sealed partial class MainWindow : Window
     private bool _pointerOverChrome;
     private bool _pointerOverDrawer;
     private bool _drawerOpen;
-    private DrawerTab _drawerTab = DrawerTab.Info;
+    private DrawerTab _drawerTab = DrawerTab.Markers;
+    private bool _drawerEdgePointerDown;
+    private bool _drawerEdgeDragging;
+    private uint _drawerEdgePointerId;
+    private double _drawerEdgeStartX;
+    private double _drawerEdgeDragProgress;
     private bool _fullscreen;
     private bool _mediaOpen;
     private bool _dropOverlayVisible;
@@ -283,6 +285,7 @@ public sealed partial class MainWindow : Window
     private MarkerAnnotation? _liveDraftAnnotation;
     private string _lastAnnotationRenderKey = "";
     private Visual? _drawerVisual;
+    private Visual? _drawerEdgeHandleVisual;
     private Visual? _playButtonVisual;
     private bool _playButtonHovered;
     private Visual? _hudVisual;
@@ -352,7 +355,6 @@ public sealed partial class MainWindow : Window
         SetTitleBar(TopBar);
 
         var hwnd = WinRT.Interop.WindowNative.GetWindowHandle(this);
-        InstallCursorSubclass(hwnd);
         if (_isPhotoWindow)
         {
             TryConfigurePhotoTaskbarIdentity(hwnd);
@@ -473,17 +475,18 @@ public sealed partial class MainWindow : Window
             UpdateTitleMarquee();
             UpdateResponsiveBarControls();
         };
-        Root.PointerEntered += (_, _) => _pointerInWindow = true;
-        Root.PointerExited += (_, _) => { _pointerInWindow = false; RestoreCursor(); };
+        Root.PointerExited += (_, _) => RestoreCursor();
         Root.PointerMoved += (_, e) =>
         {
-            _pointerInWindow = true;
             var pt = e.GetCurrentPoint(Root).Position;
             if (Math.Abs(pt.X - _lastMouseMovePt.X) >= 2.0 || Math.Abs(pt.Y - _lastMouseMovePt.Y) >= 2.0)
             {
                 _lastMouseMovePt = pt;
                 RestoreCursor();
-                ShowChrome();
+                // Moving the mouse over the open SideDrawer must NOT wake hidden TopBar/PlayerBar chrome.
+                bool overDrawer = _drawerOpen && (_pointerOverDrawer || IsDescendantOf(e.OriginalSource as DependencyObject, SideDrawer));
+                if (!overDrawer)
+                    ShowChrome();
             }
         };
         Root.PointerWheelChanged += OnRootPointerWheelChanged;
@@ -545,8 +548,25 @@ public sealed partial class MainWindow : Window
                 _lastSubUserScrollSec = now;
         };
 
-        SideDrawer.PointerEntered += (_, _) => { _pointerOverDrawer = true; ShowChrome(); };
-        SideDrawer.PointerExited += (_, _) => { _pointerOverDrawer = false; ScheduleHide(); };
+        CursorHelper.SetCursor(SideDrawer, CursorHelper.ArrowCursor);
+        SideDrawer.PointerEntered += (_, _) =>
+        {
+            _pointerOverDrawer = true;
+            RestoreCursor();
+        };
+        SideDrawer.PointerExited += (_, _) =>
+        {
+            _pointerOverDrawer = false;
+            if (!_chromeVisible)
+            {
+                _cursorHideTimer.Stop();
+                _cursorHideTimer.Start();
+            }
+            else
+            {
+                ScheduleHide();
+            }
+        };
 
         Timeline.SeekRequested += OnTimelineSeekRequested;
         Timeline.ScrubMoved += OnTimelineScrubMoved;
@@ -601,6 +621,7 @@ public sealed partial class MainWindow : Window
         var selHighlight = new SolidColorBrush(Color.FromArgb(0xFF, 0x47, 0x55, 0x69));
         MarkerNoteInput.SelectionHighlightColor = selHighlight;
         SubtitleSearchInput.SelectionHighlightColor = selHighlight;
+        ConfigureMultilineTextBox(MarkerNoteInput);
         ApplyMonochromeResources(WhisperModelCombo.Resources);
         ApplyMonochromeResources(WhisperLangCombo.Resources);
         ApplyMonochromeResources(WhisperProgressBar.Resources);
@@ -671,6 +692,9 @@ public sealed partial class MainWindow : Window
         DrawerTabMarkers.Content = Loc.T("drawer.tab_markers");
         DrawerTabSubtitles.Content = Loc.T("drawer.tab.subtitles");
         ToolTipService.SetToolTip(DrawerCloseButton, Loc.T("app.close_esc"));
+        ToolTipService.SetToolTip(DrawerEdgeHandle, Loc.CurrentLanguage == "ru"
+            ? "Боковая панель (потяните влево или нажмите)"
+            : "Side panel (drag left or click)");
         DrawerQuickMarkerHeader.Text = Loc.T("drawer.quick_marker");
         MarkerNoteInput.PlaceholderText = Loc.T("drawer.marker_placeholder");
         ToolTipService.SetToolTip(AddMarkerConfirmButton, Loc.T("drawer.marker_add_tooltip"));
@@ -723,6 +747,7 @@ public sealed partial class MainWindow : Window
         _playerBarVisual = PrepareTranslationVisual(PlayerBar);
         _subtitleVisual = PrepareTranslationVisual(SubtitleBox);
         _drawerVisual = PrepareTranslationVisual(SideDrawer);
+        _drawerEdgeHandleVisual = PrepareTranslationVisual(DrawerEdgeHandle);
         _playButtonVisual = ElementCompositionPreview.GetElementVisual(PlayButton);
         _hudVisual = ElementCompositionPreview.GetElementVisual(CenterHud);
         _toastVisual = PrepareTranslationVisual(ToastBox);
@@ -835,7 +860,8 @@ public sealed partial class MainWindow : Window
         _lastRenderTimeSec = now;
 
         _chromeOpacity = EvaluateEasedOpacity(now, _chromeAnimStartTime, ChromeAnimDurationSec, _chromeAnimStart, _chromeAnimTarget);
-        _drawerOpacity = EvaluateEasedOpacity(now, _drawerAnimStartTime, DrawerAnimDurationSec, _drawerAnimStart, _drawerAnimTarget);
+        if (!_drawerEdgeDragging)
+            _drawerOpacity = EvaluateEasedOpacity(now, _drawerAnimStartTime, DrawerAnimDurationSec, _drawerAnimStart, _drawerAnimTarget);
         _hudOpacity = EvaluateEasedOpacity(now, _hudAnimStartTime, _hudAnimDurationSec, _hudAnimStart, _hudAnimTarget);
         _hudScale = EvaluateEasedOpacity(now, _hudScaleStartTime, _hudScaleDurationSec, _hudScaleStart, _hudScaleTarget);
 
@@ -1696,6 +1722,7 @@ public sealed partial class MainWindow : Window
 
             _currentPath = path;
             _mediaOpen = true;
+            UpdateDrawerEdgeHandleVisibility();
             EmptyState.Visibility = Visibility.Collapsed;
             AudioPlaceholder.Visibility = Visibility.Collapsed;
             VideoPanel.Visibility = Visibility.Visible;
@@ -1931,6 +1958,7 @@ public sealed partial class MainWindow : Window
             _currentPath = path;
 
             _mediaOpen = true;
+            UpdateDrawerEdgeHandleVisibility();
             EmptyState.Visibility = Visibility.Collapsed;
             SubtitleBox.Visibility = Visibility.Collapsed;
             UpdateAlphaGlassBackdrop();
@@ -2459,6 +2487,7 @@ public sealed partial class MainWindow : Window
             _renderer?.ResetViewTransform();
 
             _mediaOpen = true;
+            UpdateDrawerEdgeHandleVisibility();
             EmptyState.Visibility = Visibility.Collapsed;
             AudioPlaceholder.Visibility = Visibility.Collapsed;
             VideoPanel.Visibility = Visibility.Visible;
@@ -4588,7 +4617,136 @@ public sealed partial class MainWindow : Window
             OpenDrawer(tab ?? _drawerTab);
     }
 
-    private void OpenDrawer(DrawerTab tab)
+    private void UpdateDrawerEdgeHandleVisibility()
+    {
+        bool show = _mediaOpen && !_drawerOpen;
+        DrawerEdgeHandle.Visibility = show ? Visibility.Visible : Visibility.Collapsed;
+        DrawerEdgeDragZone.Visibility = show ? Visibility.Visible : Visibility.Collapsed;
+        DrawerEdgeHandle.IsHitTestVisible = show && _chromeVisible;
+        if (show && _drawerEdgeHandleVisual is not null)
+        {
+            _drawerEdgeHandleVisual.Opacity = _chromeVisible ? 1f : 0f;
+            _drawerEdgeHandleVisual.Properties.InsertVector3("Translation", new Vector3(_chromeVisible ? 0f : 8f, 0f, 0f));
+        }
+    }
+
+    private void OnDrawerEdgeHandlePointerEntered(object sender, PointerRoutedEventArgs e)
+    {
+        _pointerOverChrome = true;
+        DrawerEdgeChevron.Opacity = 1.0;
+        ShowChrome();
+    }
+
+    private void OnDrawerEdgeHandlePointerExited(object sender, PointerRoutedEventArgs e)
+    {
+        _pointerOverChrome = false;
+        DrawerEdgeChevron.Opacity = 0.82;
+        ScheduleHide();
+    }
+
+    private void OnDrawerEdgePointerPressed(object sender, PointerRoutedEventArgs e)
+    {
+        if (!_mediaOpen || _drawerOpen) return;
+        var pt = e.GetCurrentPoint(Root);
+        if (!pt.Properties.IsLeftButtonPressed) return;
+        if (sender is UIElement el)
+            el.CapturePointer(e.Pointer);
+        _drawerEdgePointerDown = true;
+        _drawerEdgeDragging = false;
+        _drawerEdgePointerId = e.Pointer.PointerId;
+        _drawerEdgeStartX = pt.Position.X;
+        _drawerEdgeDragProgress = 0;
+        e.Handled = true;
+    }
+
+    private void OnDrawerEdgePointerMoved(object sender, PointerRoutedEventArgs e)
+    {
+        if (!_drawerEdgePointerDown || e.Pointer.PointerId != _drawerEdgePointerId) return;
+        double x = e.GetCurrentPoint(Root).Position.X;
+        double dx = _drawerEdgeStartX - x;
+        if (!_drawerEdgeDragging && dx > 6.0)
+        {
+            _drawerEdgeDragging = true;
+            _drawerCollapseTimer.Stop();
+            _drawerGen++;
+            UpdateDrawerTabStyles();
+            RefreshDrawerContent();
+            SideDrawer.Visibility = Visibility.Visible;
+            SideDrawer.IsHitTestVisible = false;
+        }
+        if (_drawerEdgeDragging)
+        {
+            double width = SideDrawer.Width > 0 ? SideDrawer.Width : 332.0;
+            double progress = Math.Clamp(dx / width, 0.0, 1.0);
+            _drawerEdgeDragProgress = progress;
+            float tx = (float)((1.0 - progress) * (width + 16.0));
+            float op = (float)Math.Clamp(progress * 1.35, 0.12, 1.0);
+            if (_drawerVisual is not null)
+            {
+                _drawerVisual.StopAnimation("Translation.X");
+                _drawerVisual.StopAnimation("Opacity");
+                _drawerVisual.Properties.InsertVector3("Translation", new Vector3(tx, 0f, 0f));
+                _drawerVisual.Opacity = op;
+            }
+            _drawerOpacity = (float)progress;
+            _drawerAnimStart = _drawerOpacity;
+            _drawerAnimTarget = _drawerOpacity;
+            e.Handled = true;
+        }
+    }
+
+    private void OnDrawerEdgePointerReleased(object sender, PointerRoutedEventArgs e)
+    {
+        if (!_drawerEdgePointerDown || e.Pointer.PointerId != _drawerEdgePointerId) return;
+        FinishDrawerEdgeDrag(sender as UIElement, e.Pointer, cancelled: false);
+        e.Handled = true;
+    }
+
+    private void OnDrawerEdgePointerCaptureLost(object sender, PointerRoutedEventArgs e)
+    {
+        if (!_drawerEdgePointerDown) return;
+        FinishDrawerEdgeDrag(sender as UIElement, e.Pointer, cancelled: true);
+    }
+
+    private void FinishDrawerEdgeDrag(UIElement? source, Pointer pointer, bool cancelled)
+    {
+        bool wasDragging = _drawerEdgeDragging;
+        double progress = _drawerEdgeDragProgress;
+        _drawerEdgePointerDown = false;
+        _drawerEdgeDragging = false;
+        try { source?.ReleasePointerCapture(pointer); } catch { }
+
+        if (!wasDragging)
+        {
+            if (!cancelled && ReferenceEquals(source, DrawerEdgeHandle))
+                OpenDrawer(_drawerTab);
+            return;
+        }
+
+        if (!cancelled && progress >= 0.20)
+        {
+            OpenDrawer(_drawerTab, fromCurrentDrag: true);
+        }
+        else
+        {
+            _drawerAnimStart = _drawerOpacity;
+            _drawerAnimTarget = 0f;
+            _drawerAnimStartTime = _animClock.Elapsed.TotalSeconds;
+            if (_drawerVisual is not null)
+            {
+                AnimateScalar(_drawerVisual, "Translation.X", DrawerSlideOffset, 180);
+                AnimateScalar(_drawerVisual, "Opacity", 0f, 160);
+                _drawerCollapseTimer.Stop();
+                _drawerCollapseTimer.Start();
+            }
+            else
+            {
+                SideDrawer.Visibility = Visibility.Collapsed;
+            }
+        }
+    }
+
+    private void OpenDrawer(DrawerTab tab, bool fromCurrentDrag = false)
     {
         if (_currentPath is null) return;
         _drawerTab = tab;
@@ -4600,6 +4758,7 @@ public sealed partial class MainWindow : Window
 
         bool wasOpen = _drawerOpen;
         _drawerOpen = true;
+        UpdateDrawerEdgeHandleVisibility();
         SideDrawer.Visibility = Visibility.Visible;
         SideDrawer.IsHitTestVisible = true;
 
@@ -4609,12 +4768,14 @@ public sealed partial class MainWindow : Window
 
         if (_drawerVisual is not null)
         {
-            float fromX = wasOpen ? (1f - _drawerOpacity) * DrawerSlideOffset : DrawerSlideOffset;
-            AnimateScalar(_drawerVisual, "Translation.X", 0f, 220, wasOpen ? null : fromX);
-            AnimateScalar(_drawerVisual, "Opacity", 1f, 200);
+            float? fromX = (wasOpen || fromCurrentDrag) ? null : DrawerSlideOffset;
+            AnimateScalar(_drawerVisual, "Translation.X", 0f, fromCurrentDrag ? 180 : 220, fromX);
+            AnimateScalar(_drawerVisual, "Opacity", 1f, fromCurrentDrag ? 160 : 200);
         }
 
-        ShowChrome();
+        // Do not force hidden chrome back open; if chrome is visible, allow it to auto-hide normally.
+        if (_chromeVisible)
+            ScheduleHide();
     }
 
     private void CloseDrawer()
@@ -4625,6 +4786,7 @@ public sealed partial class MainWindow : Window
         _editingMarkerId = null;
         _editingSubtitleIndex = -1;
         SideDrawer.IsHitTestVisible = false;
+        UpdateDrawerEdgeHandleVisibility();
 
         int gen = ++_drawerGen;
         _drawerAnimStart = _drawerOpacity;
@@ -5252,6 +5414,7 @@ public sealed partial class MainWindow : Window
                     Margin = new Thickness(4, 0, 2, 0),
                 };
                 ScrollViewer.SetVerticalScrollBarVisibility(editBox, ScrollBarVisibility.Auto);
+                ConfigureMultilineTextBox(editBox);
                 ApplyMonochromeResources(editBox.Resources);
                 editBox.PreviewKeyDown += (_, ke) =>
                 {
@@ -5552,6 +5715,7 @@ public sealed partial class MainWindow : Window
                     BorderBrush = SubtitleEditBorderBrush,
                     Foreground = playerTextBrush,
                 };
+                ConfigureMultilineTextBox(editBox);
                 ApplyMonochromeResources(editBox.Resources);
                 editBox.Tapped += (_, te) => te.Handled = true;
                 editBox.DoubleTapped += (_, dte) => dte.Handled = true;
@@ -6319,12 +6483,18 @@ public sealed partial class MainWindow : Window
                 AnimateScalar(_playerBarVisual, "Opacity", 1f, 200);
                 AnimateScalar(_playerBarVisual, "Translation.Y", 0f, 200);
             }
+            if (_drawerEdgeHandleVisual is not null && !_drawerOpen)
+            {
+                AnimateScalar(_drawerEdgeHandleVisual, "Opacity", 1f, 200);
+                AnimateScalar(_drawerEdgeHandleVisual, "Translation.X", 0f, 200);
+            }
             UpdateSubtitleShift(animate: true);
             SetCaptionButtonsVisible(true);
         }
 
         TitleHostPanel.IsHitTestVisible = true;
         PlayerBar.IsHitTestVisible = true;
+        DrawerEdgeHandle.IsHitTestVisible = _mediaOpen && !_drawerOpen;
         if (!keepOpen) ScheduleHide();
     }
 
@@ -6337,7 +6507,7 @@ public sealed partial class MainWindow : Window
 
     private void TryHideChrome()
     {
-        if (!_mediaOpen || _pointerOverChrome || _pointerOverDrawer || _drawerOpen || Timeline.IsScrubbing || (!_isPhoto && !IsAnyPlaying))
+        if (!_mediaOpen || _pointerOverChrome || Timeline.IsScrubbing || (!_isPhoto && !IsAnyPlaying))
             return;
         HideChrome();
     }
@@ -6365,108 +6535,73 @@ public sealed partial class MainWindow : Window
             AnimateScalar(_playerBarVisual, "Opacity", 0f, 200);
             AnimateScalar(_playerBarVisual, "Translation.Y", 12f, 200);
         }
+        if (_drawerEdgeHandleVisual is not null && !_drawerOpen)
+        {
+            AnimateScalar(_drawerEdgeHandleVisual, "Opacity", 0f, 200);
+            AnimateScalar(_drawerEdgeHandleVisual, "Translation.X", 8f, 200);
+        }
         UpdateSubtitleShift(animate: true);
         SetCaptionButtonsVisible(false);
 
         TitleHostPanel.IsHitTestVisible = false;
         PlayerBar.IsHitTestVisible = false;
+        DrawerEdgeHandle.IsHitTestVisible = false;
         HideThumbPreview();
         _cursorHideTimer.Stop();
         _cursorHideTimer.Start();
     }
 
-    [StructLayout(LayoutKind.Sequential)]
-    private struct POINT { public int X; public int Y; }
-
-    private delegate IntPtr SubclassProc(IntPtr hWnd, uint uMsg, IntPtr wParam, IntPtr lParam, UIntPtr uIdSubclass, UIntPtr dwRefData);
-    private delegate bool EnumWindowsProc(IntPtr hWnd, IntPtr lParam);
-
-    [DllImport("comctl32.dll", SetLastError = true)]
-    private static extern bool SetWindowSubclass(IntPtr hWnd, SubclassProc pfnSubclass, UIntPtr uIdSubclass, UIntPtr dwRefData);
-
-    [DllImport("comctl32.dll", SetLastError = true)]
-    private static extern bool RemoveWindowSubclass(IntPtr hWnd, SubclassProc pfnSubclass, UIntPtr uIdSubclass);
-
-    [DllImport("comctl32.dll", SetLastError = true)]
-    private static extern IntPtr DefSubclassProc(IntPtr hWnd, uint uMsg, IntPtr wParam, IntPtr lParam);
-
-    [DllImport("user32.dll")]
-    private static extern bool EnumChildWindows(IntPtr hWndParent, EnumWindowsProc lpEnumFunc, IntPtr lParam);
-
-    [DllImport("user32.dll")]
-    private static extern IntPtr SetCursor(IntPtr hCursor);
-
-    [DllImport("user32.dll")]
-    private static extern IntPtr LoadCursor(IntPtr hInstance, IntPtr lpCursorName);
-
-    [DllImport("user32.dll")]
-    private static extern bool PostMessage(IntPtr hWnd, uint msg, IntPtr wParam, IntPtr lParam);
-
-    [DllImport("user32.dll")]
-    private static extern bool GetCursorPos(out POINT lpPoint);
-
-    private void InstallCursorSubclass(IntPtr rootHwnd)
+    private void ConfigureMultilineTextBox(TextBox tb)
     {
-        if (rootHwnd == IntPtr.Zero) return;
-        _cursorSubclassProc ??= CursorSubclassWndProc;
+        tb.VerticalAlignment = VerticalAlignment.Top;
+        tb.VerticalContentAlignment = VerticalAlignment.Top;
+        ScrollViewer.SetHorizontalScrollBarVisibility(tb, ScrollBarVisibility.Disabled);
+        ScrollViewer.SetVerticalScrollBarVisibility(tb, ScrollBarVisibility.Auto);
 
-        void Hook(IntPtr h)
+        void FixInnerScroll()
         {
-            if (h == IntPtr.Zero || _cursorSubclassedHwnds.Contains(h)) return;
-            if (SetWindowSubclass(h, _cursorSubclassProc!, (UIntPtr)1, UIntPtr.Zero))
-                _cursorSubclassedHwnds.Add(h);
+            var sv = FindDescendantByName<ScrollViewer>(tb, "ContentElement");
+            if (sv is null) return;
+            sv.VerticalAlignment = VerticalAlignment.Top;
+            if (sv.ScrollableHeight <= 2.0 && sv.VerticalOffset > 0.0)
+                sv.ChangeView(null, 0, null, disableAnimation: true);
         }
 
-        Hook(rootHwnd);
-        // WinUI 3 InputPointerSource lives on a child DesktopChildSiteBridge HWND — hook child HWNDs too.
-        EnumChildWindows(rootHwnd, (child, _) => { Hook(child); return true; }, IntPtr.Zero);
+        tb.Loaded += (_, _) => FixInnerScroll();
+        tb.TextChanged += (_, _) => DispatcherQueue.TryEnqueue(FixInnerScroll);
+        tb.SizeChanged += (_, _) => FixInnerScroll();
     }
 
-    private void RemoveCursorSubclass()
+    private static T? FindDescendantByName<T>(DependencyObject root, string name) where T : FrameworkElement
     {
-        if (_cursorSubclassProc is null) return;
-        foreach (var h in _cursorSubclassedHwnds)
+        int count = VisualTreeHelper.GetChildrenCount(root);
+        for (int i = 0; i < count; i++)
         {
-            try { RemoveWindowSubclass(h, _cursorSubclassProc, (UIntPtr)1); } catch { }
+            var child = VisualTreeHelper.GetChild(root, i);
+            if (child is T fe && fe.Name == name)
+                return fe;
+            var found = FindDescendantByName<T>(child, name);
+            if (found is not null)
+                return found;
         }
-        _cursorSubclassedHwnds.Clear();
-        _cursorSubclassProc = null;
-    }
-
-    private IntPtr CursorSubclassWndProc(IntPtr hWnd, uint uMsg, IntPtr wParam, IntPtr lParam, UIntPtr uIdSubclass, UIntPtr dwRefData)
-    {
-        if (uMsg == 0x0020 /* WM_SETCURSOR */ && _cursorHidden)
-        {
-            int hitTest = (int)(lParam.ToInt64() & 0xFFFF);
-            if (hitTest == 1 /* HTCLIENT */)
-            {
-                SetCursor(IntPtr.Zero);
-                return (IntPtr)1;
-            }
-        }
-        return DefSubclassProc(hWnd, uMsg, wParam, lParam);
+        return null;
     }
 
     private void TryHideCursor()
     {
-        if (_closing || !_mediaOpen || _chromeVisible || _drawerOpen || _annotationMode)
-            return;
-
-        var hwnd = WinRT.Interop.WindowNative.GetWindowHandle(this);
-        InstallCursorSubclass(hwnd); // ensure any lazily created WinUI child HWND is hooked
-        if (!GetCursorPos(out var cur) || !GetWindowRect(hwnd, out var wr))
-            return;
-
-        bool inside = cur.X >= wr.Left && cur.X <= wr.Right && cur.Y >= wr.Top && cur.Y <= wr.Bottom;
-        if (!inside && !_pointerInWindow)
+        if (_closing || !_mediaOpen || _chromeVisible || _pointerOverDrawer || _annotationMode)
             return;
 
         if (!_cursorHidden)
         {
-            _cursorHidden = true;
-            SetCursor(IntPtr.Zero);
-            foreach (var h in _cursorSubclassedHwnds)
-                PostMessage(h, 0x0020 /* WM_SETCURSOR */, h, (IntPtr)1);
+            var transparent = CursorHelper.TransparentCursor;
+            if (transparent is not null)
+            {
+                _cursorHidden = true;
+                CursorHelper.SetCursor(Root, transparent);
+                CursorHelper.SetCursor(VideoPanel, transparent);
+                CursorHelper.SetCursor(AudioPlaceholder, transparent);
+            }
         }
     }
 
@@ -6476,9 +6611,9 @@ public sealed partial class MainWindow : Window
         if (_cursorHidden)
         {
             _cursorHidden = false;
-            SetCursor(LoadCursor(IntPtr.Zero, (IntPtr)32512 /* IDC_ARROW */));
-            foreach (var h in _cursorSubclassedHwnds)
-                PostMessage(h, 0x0020 /* WM_SETCURSOR */, h, (IntPtr)1);
+            CursorHelper.SetCursor(Root, null);
+            CursorHelper.SetCursor(VideoPanel, null);
+            CursorHelper.SetCursor(AudioPlaceholder, null);
         }
     }
 
@@ -8786,7 +8921,6 @@ public sealed partial class MainWindow : Window
     {
         _closing = true;
         RestoreCursor();
-        RemoveCursorSubclass();
         _shuttleTimer.Stop();
         if (_settings.SaveProjectorsOnExit)
         {
