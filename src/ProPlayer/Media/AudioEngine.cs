@@ -171,7 +171,7 @@ public sealed class AudioEngine : IDisposable
 
             int actualLatencyMs;
             (_output, actualLatencyMs) = CreateAndInitOutput(_device, _tracked);
-            _output.Volume = 1.0f;
+            // Do not touch _output.Volume (Windows mixer / endpoint volume): gain 0..300% is handled in software.
             _latencyBytes = _format.AverageBytesPerSecond > 0
                 ? (long)Math.Round(_format.AverageBytesPerSecond * (actualLatencyMs / 1000.0))
                 : 0;

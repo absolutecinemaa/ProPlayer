@@ -86,6 +86,9 @@ public sealed partial class MainWindow : Window
     private static readonly SolidColorBrush SubtitleEditBorderBrush = new(Color.FromArgb(0x28, 0xFF, 0xFF, 0xFF));
 
     private readonly DispatcherQueueTimer _hideTimer;
+    private readonly DispatcherQueueTimer _cursorHideTimer;
+    private bool _cursorHidden;
+    private bool _pointerInWindow;
     private readonly DispatcherQueueTimer _toastHideTimer;
     private readonly DispatcherQueueTimer _toastCollapseTimer;
     private readonly DispatcherQueueTimer _hudHoldTimer;
@@ -421,6 +424,7 @@ public sealed partial class MainWindow : Window
         tb.ButtonInactiveForegroundColor = Color.FromArgb(110, 255, 255, 255);
 
         _hideTimer = CreateTimer(TimeSpan.FromSeconds(2.6), TryHideChrome);
+        _cursorHideTimer = CreateTimer(TimeSpan.FromSeconds(1.4), TryHideCursor);
         _toastHideTimer = CreateTimer(TimeSpan.FromSeconds(3.2), HideToast);
         _toastCollapseTimer = CreateTimer(TimeSpan.FromMilliseconds(200), () =>
         {
@@ -466,12 +470,16 @@ public sealed partial class MainWindow : Window
             UpdateTitleMarquee();
             UpdateResponsiveBarControls();
         };
+        Root.PointerEntered += (_, _) => _pointerInWindow = true;
+        Root.PointerExited += (_, _) => { _pointerInWindow = false; RestoreCursor(); };
         Root.PointerMoved += (_, e) =>
         {
+            _pointerInWindow = true;
             var pt = e.GetCurrentPoint(Root).Position;
             if (Math.Abs(pt.X - _lastMouseMovePt.X) >= 2.0 || Math.Abs(pt.Y - _lastMouseMovePt.Y) >= 2.0)
             {
                 _lastMouseMovePt = pt;
+                RestoreCursor();
                 ShowChrome();
             }
         };
@@ -606,6 +614,8 @@ public sealed partial class MainWindow : Window
         {
             if (e.WindowActivationState != WindowActivationState.Deactivated)
                 Root.Focus(FocusState.Programmatic);
+            else
+                RestoreCursor();
         };
     }
 
@@ -6281,6 +6291,7 @@ public sealed partial class MainWindow : Window
         if (!_chromeVisible)
         {
             _chromeVisible = true;
+            RestoreCursor();
             if (_hudStickyPause)
             {
                 _hudStickyPause = false;
@@ -6357,6 +6368,47 @@ public sealed partial class MainWindow : Window
         TitleHostPanel.IsHitTestVisible = false;
         PlayerBar.IsHitTestVisible = false;
         HideThumbPreview();
+        _cursorHideTimer.Stop();
+        _cursorHideTimer.Start();
+    }
+
+    [StructLayout(LayoutKind.Sequential)]
+    private struct POINT { public int X; public int Y; }
+
+    [DllImport("user32.dll")]
+    private static extern int ShowCursor(bool bShow);
+
+    [DllImport("user32.dll")]
+    private static extern bool GetCursorPos(out POINT lpPoint);
+
+    private void TryHideCursor()
+    {
+        if (_closing || !_mediaOpen || _chromeVisible || _drawerOpen || _annotationMode)
+            return;
+
+        var hwnd = WinRT.Interop.WindowNative.GetWindowHandle(this);
+        if (!GetCursorPos(out var cur) || !GetWindowRect(hwnd, out var wr))
+            return;
+
+        bool inside = cur.X >= wr.Left && cur.X <= wr.Right && cur.Y >= wr.Top && cur.Y <= wr.Bottom;
+        if (!inside && !_pointerInWindow)
+            return;
+
+        if (!_cursorHidden)
+        {
+            _cursorHidden = true;
+            ShowCursor(false);
+        }
+    }
+
+    private void RestoreCursor()
+    {
+        _cursorHideTimer.Stop();
+        if (_cursorHidden)
+        {
+            _cursorHidden = false;
+            ShowCursor(true);
+        }
     }
 
     private void OnFullscreenClick(object sender, RoutedEventArgs e)
@@ -8641,6 +8693,7 @@ public sealed partial class MainWindow : Window
     private void OnClosed(object sender, WindowEventArgs args)
     {
         _closing = true;
+        RestoreCursor();
         _shuttleTimer.Stop();
         if (_settings.SaveProjectorsOnExit)
         {
